@@ -11,6 +11,11 @@
 #   然后：./build.sh
 set -e
 cd "$(dirname "$0")"
+export PYTHONDONTWRITEBYTECODE=1
+
+# 清理字节码缓存：fnpack 会把 app/ 下的 __pycache__ 一并打进 app.tgz
+find app config cmd tools neon-dash -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find app config cmd tools neon-dash -name '*.pyc' -delete 2>/dev/null || true
 
 # 可选参数 --prepare：只准备图标/模组/权限，不要求生成 .fpk；
 # 默认模式必须真正产出 .fpk，找不到 fnpack 时以非零退出（避免假成功）。

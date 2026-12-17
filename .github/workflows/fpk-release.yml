@@ -13,6 +13,7 @@ permissions:
 env:
   APPNAME: neon-dashboard
   PYTHON_VERSION: '3.11'
+  PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
   build_fpk:
@@ -95,6 +96,11 @@ jobs:
 
       - name: 生成应用图标
         run: python3 tools/make_icons.py
+
+      - name: 清理字节码缓存（py_compile/导入产生的 __pycache__ 不应进入发布包）
+        run: |
+          find app config cmd tools neon-dash -name '__pycache__' -type d -prune -exec rm -rf {} +
+          find app config cmd tools neon-dash -name '*.pyc' -delete
 
       - name: 打包并签名官方模组
         env:
