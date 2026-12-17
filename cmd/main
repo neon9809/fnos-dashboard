@@ -30,6 +30,40 @@ if [ -z "$PY_BIN" ] && [ -x /var/apps/python312/target/bin/python3 ]; then
     PY_BIN="/var/apps/python312/target/bin/python3"
 fi
 
+# 进程归属核验：PID + /proc/<pid>/stat 启动时间 + argv 脚本真实路径
+# 用法: check_owned "<name>" "<script>"
+# 返回 0 表示本实例对应脚本确实在运行；过期/冒名 PID 文件会被清理。
+check_owned() {
+    local name="$1" script="$2"
+    [ -n "$PY_BIN" ] && [ -x "$PY_BIN" ] || return 1
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        "$PY_BIN" - "$VAR_DIR" "$name" "$script" <<'PY' 2>/dev/null
+import os, sys
+var_dir, name, script = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    import dash_proc
+except Exception:
+    raise SystemExit(1)
+meta = dash_proc._read_meta(var_dir, name)
+pid = None
+for src in (os.path.join(var_dir, name + ".pid"),
+            (os.path.join(var_dir, name + ".pid"))):
+    try:
+        with open(src, "r", encoding="ascii") as f:
+            pid = int(f.read().strip())
+        break
+    except (OSError, ValueError):
+        pid = None
+if meta.get("script") != os.path.realpath(script):
+    meta = {}
+ok = pid is not None and dash_proc.proc_matches(pid, script, meta or None)
+if not ok:
+    dash_proc.clear_proc_meta(var_dir, name)
+    raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
 fb_enabled() {
     [ -f "$CFG_FILE" ] || return 1
     [ -e /dev/fb0 ] || return 1
@@ -47,21 +81,8 @@ fb_runnable() {
     [ -r /dev/fb0 ] && [ -w /dev/fb0 ]
 }
 
-check_pid() {
-    local f="$1"
-    if [ -f "$f" ]; then
-        local pid
-        pid=$(cat "$f" | tr -d '[:space:]')
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
-        rm -f "$f"
-    fi
-    return 1
-}
-
 start_backend() {
-    if check_pid "$PID_FILE"; then
+    if check_owned "app" "$APP_BIN"; then
         return 0
     fi
     if [ -z "$PY_BIN" ] || [ ! -x "$PY_BIN" ]; then
@@ -81,18 +102,39 @@ start_backend() {
         --config "$CFG_FILE" \
         --var "$VAR_DIR" \
         >> "$LOG_FILE" 2>&1 &
-    echo $! > "$PID_FILE"
-    # 就绪探活：进程存在且 HTTP 可答才算启动成功（官方 FAQ 要求）
+    local child=$!
+    echo "$child" > "$PID_FILE"
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        "$PY_BIN" - "$VAR_DIR" "app" "$child" "$APP_BIN" >/dev/null 2>&1 <<'PY' || true
+import sys
+import dash_proc
+dash_proc.write_proc_meta(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4])
+PY
+    # 就绪探活：必须由本次启动的 PID 应答（防同端口旧服务替新服务过检）
     for _ in $(seq 1 24); do
-        if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/api/status"; then
-            return 0
+        if body=$(curl -sf --max-time 2 "http://127.0.0.1:${PORT}/api/status" 2>/dev/null); then
+            if printf '%s' "$body" | grep -q "\"pid\":${child}[,}]" \
+                    || printf '%s' "$body" | grep -q "\"pid\": ${child}[,}]"; then
+                return 0
+            fi
+            # 端口被其他活服务占用：端口上的应答不是本次启动的子进程
+            break
         fi
-        if ! check_pid "$PID_FILE"; then
+        if ! kill -0 "$child" 2>/dev/null; then
             break
         fi
         sleep 0.5
     done
-    rm -f "$PID_FILE"
+    # 启动失败：回收本次派生的子进程，不遗留孤儿
+    if kill -0 "$child" 2>/dev/null; then
+        kill -TERM "$child" 2>/dev/null || true
+        for _ in $(seq 1 10); do
+            kill -0 "$child" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -KILL "$child" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE" "${VAR_DIR}/app.meta.json"
     echo "状态监视服务启动失败，请查看日志：${LOG_FILE}" > "${TRIM_TEMP_LOGFILE}"
     tail -n 5 "$LOG_FILE" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
     return 1
@@ -102,7 +144,7 @@ start_fb() {
     if ! fb_enabled; then
         return 0
     fi
-    if check_pid "$FB_PID_FILE"; then
+    if check_owned "fb" "$FB_BIN"; then
         return 0
     fi
     if ! fb_runnable; then
@@ -110,31 +152,45 @@ start_fb() {
             >> "$FB_LOG_FILE" 2>/dev/null || true
         return 0
     fi
-    TRIM_PKGVAR="$VAR_DIR" nohup "$PY_BIN" "$FB_BIN" --fb /dev/fb0 \
-        --api "http://127.0.0.1:${PORT}" \
-        >> "$FB_LOG_FILE" 2>&1 &
-    echo $! > "$FB_PID_FILE"
+    # 与后端 restart_fb_renderer 共用同一实例锁，避免并发拉起两份渲染器
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        TRIM_PKGVAR="$VAR_DIR" "$PY_BIN" - "$VAR_DIR" "$FB_BIN" "$PORT" <<'PY' 2>/dev/null || true
+import os, subprocess, sys
+import dash_proc
+var_dir, fb_bin, port = sys.argv[1], sys.argv[2], sys.argv[3]
+with dash_proc.instance_lock(var_dir, "fb"):
+    if dash_proc.owned_pids(var_dir, "fb", fb_bin):
+        raise SystemExit(0)
+    log = open(os.path.join(var_dir, "fb.log"), "ab")
+    try:
+        env = dict(os.environ)
+        env["TRIM_PKGVAR"] = var_dir
+        proc = subprocess.Popen(
+            [sys.executable, fb_bin, "--fb", "/dev/fb0",
+             "--api", "http://127.0.0.1:%s" % port],
+            stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+            env=env, start_new_session=True)
+    finally:
+        log.close()
+    dash_proc.write_proc_meta(var_dir, "fb", proc.pid, fb_bin)
+PY
     return 0
 }
 
-stop_pid() {
-    local f="$1"
-    if [ -f "$f" ]; then
-        local pid
-        pid=$(cat "$f" | tr -d '[:space:]')
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            kill -TERM "$pid"
-            local count=0
-            while kill -0 "$pid" 2>/dev/null && [ "$count" -lt 10 ]; do
-                sleep 1
-                count=$((count + 1))
-            done
-            if kill -0 "$pid" 2>/dev/null; then
-                kill -KILL "$pid" 2>/dev/null
-            fi
-        fi
-        rm -f "$f"
-    fi
+stop_owned() {
+    local name="$1" script="$2"
+    [ -n "$PY_BIN" ] && [ -x "$PY_BIN" ] || return 0
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        "$PY_BIN" - "$VAR_DIR" "$name" "$script" <<'PY' 2>/dev/null || true
+import sys
+import dash_proc
+var_dir, name, script = sys.argv[1], sys.argv[2], sys.argv[3]
+with dash_proc.instance_lock(var_dir, name):
+    pids = dash_proc.owned_pids(var_dir, name, script)
+    if pids:
+        dash_proc.terminate_pids(pids, timeout=5.0)
+    dash_proc.clear_proc_meta(var_dir, name)
+PY
     return 0
 }
 
@@ -144,12 +200,12 @@ start)
     start_fb
     ;;
 stop)
-    stop_pid "$FB_PID_FILE"
-    stop_pid "$PID_FILE"
+    stop_owned "fb" "$FB_BIN"
+    stop_owned "app" "$APP_BIN"
     rm -f "${APP_DIR}/app.sock"
     ;;
 status)
-    if check_pid "$PID_FILE"; then
+    if check_owned "app" "$APP_BIN"; then
         exit 0
     fi
     exit 3

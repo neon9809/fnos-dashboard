@@ -13,10 +13,21 @@ import shutil
 import sys
 import threading
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
+MASK = "••••••••"
 THEMES = ("midnight", "graphite", "emerald", "solar", "sakura", "light")
 CARD_KEYS = ("cpu", "memory", "disk", "diskio", "network", "temperature", "info")
 DEFAULT_CARDS = {k: True for k in CARD_KEYS}
+MODULE_KEYS = ("calendar", "weather")
+
+# 公开接口（/api/status、/api/config、/api/modules）只下发显示所需字段。
+# 凭据（qweather_key / admin_password / ext_modules.*.config）、精确位置
+# （weather_location）与和风接口参数一律不出后端，不按字段名正则猜测。
+PUBLIC_CFG_KEYS = (
+    "theme", "accent", "refresh", "temp_unit", "cards",
+    "fb_enabled", "rotate_seconds", "screen_inches", "fb_rotate",
+    "modules", "weather_city", "weather_provider", "album_mode",
+)
 
 DEFAULT_CONFIG = {
     "theme": "midnight",
@@ -46,6 +57,17 @@ DEFAULT_CONFIG = {
     # 设置后局域网可凭密码换取 X-Admin-Token 访问管理面）
     "admin_password": "",
 }
+
+
+def public_config(cfg):
+    """生成公开显示配置（严格白名单，不含任何凭据或扩展模组配置）。"""
+    data = dict(cfg or {})
+    out = {k: json.loads(json.dumps(data[k])) for k in PUBLIC_CFG_KEYS if k in data}
+    for k in ("cards", "modules"):
+        if isinstance(out.get(k), dict):
+            out[k] = {kk: bool(vv) for kk, vv in out[k].items()}
+    return out
+
 
 def python_exe():
     """当前 Python 解释器可执行文件路径（带回退）。
@@ -92,45 +114,96 @@ def _clip_conf_val(v):
     return str(v)[:300]
 
 
+def _clean_ext_map(ext):
+    clean = {}
+    if not isinstance(ext, dict):
+        return clean
+    for mid, mc in list(ext.items())[:64]:
+        if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
+            continue
+        mc = mc if isinstance(mc, dict) else {}
+        mconf = mc.get("config") if isinstance(mc.get("config"), dict) else {}
+        clean[mid] = {
+            "enabled": bool(mc.get("enabled")),
+            "config": {str(k)[:64]: _clip_conf_val(v)
+                       for k, v in list(mconf.items())[:32]},
+        }
+    return clean
+
+
 class Config:
     def __init__(self, etc_path, var_dir):
         self.var_dir = var_dir
+        self.etc_path = etc_path
         self.path = etc_path if _writable_dir(os.path.dirname(etc_path)) \
             else os.path.join(var_dir, "config.json")
-        self._lock = threading.Lock()
+        self.ext_root = os.path.join(var_dir, "modules")
+        self._lock = threading.RLock()
+        self._version = 0
         self._data = self._load()
 
-    def _load(self):
-        candidates = [self.path]
-        # var 下可能存在手动覆盖的配置，优先级更高
-        var_override = os.path.normpath(os.path.join(self.var_dir, "config.json"))
-        if var_override != self.path and os.path.isfile(var_override):
-            candidates.append(var_override)
-        return self._merge_files(candidates)
+    def _read_file(self, path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                patch = json.load(f)
+            return patch if isinstance(patch, dict) else None
+        except (OSError, ValueError):
+            return None
 
-    def _merge_files(self, paths):
-        data = json.loads(json.dumps(DEFAULT_CONFIG))
-        for p in paths:
+    def _load(self):
+        """单一事实来源：etc/config.json 存在时不再被 var/config.json 覆盖。
+
+        仅当 etc/config.json 尚不存在（旧版本升级/首次启动）时，读取
+        var/config.json 并尽快落盘到 etc/config.json，避免“保存写 etc、
+        重载读 var”的读写不对称。
+        """
+        patch = self._read_file(self.path)
+        if patch is None:
+            var_cfg = os.path.normpath(os.path.join(self.var_dir, "config.json"))
+            if os.path.normpath(self.path) != var_cfg:
+                legacy = self._read_file(var_cfg)
+                if legacy is not None:
+                    patch = legacy
+                    if os.path.dirname(self.path) == os.path.dirname(self.etc_path):
+                        self._write_disk(self._sanitize(legacy))
+        data = self._sanitize(patch or {})
+        return data
+
+    def _write_disk(self, data):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = "%s.%d.tmp" % (self.path, os.getpid())
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except OSError:
             try:
-                with open(p, "r", encoding="utf-8") as f:
-                    patch = json.load(f)
-                if isinstance(patch, dict):
-                    data.update(patch)
-                    cards = patch.get("cards")
-                    if isinstance(cards, dict):
-                        merged = dict(DEFAULT_CARDS)
-                        for k in CARD_KEYS:
-                            if k in cards:
-                                merged[k] = bool(cards[k])
-                        data["cards"] = merged
-            except (OSError, ValueError):
-                continue
-        return self._sanitize(data)
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     @staticmethod
     def _sanitize(data):
-        out = dict(DEFAULT_CONFIG)
-        out.update(data)
+        out = json.loads(json.dumps(DEFAULT_CONFIG))
+        if not isinstance(data, dict):
+            return out
+        for k, v in data.items():
+            if k not in ("cards", "modules", "ext_modules"):
+                out[k] = v
+        cards = data.get("cards")
+        if isinstance(cards, dict):
+            for k in CARD_KEYS:
+                if k in cards:
+                    out["cards"][k] = bool(cards[k])
+        mods = data.get("modules")
+        if isinstance(mods, dict):
+            for k in MODULE_KEYS:
+                if k in mods:
+                    out["modules"][k] = bool(mods[k])
+        out["ext_modules"] = _clean_ext_map(data.get("ext_modules"))
+
         if out.get("theme") not in THEMES:
             out["theme"] = DEFAULT_CONFIG["theme"]
         accent = out.get("accent") or ""
@@ -157,9 +230,6 @@ class Config:
             out["screen_inches"] = min(200.0, max(0.0, float(out.get("screen_inches", 0))))
         except (TypeError, ValueError):
             out["screen_inches"] = 0.0
-        mods = out.get("modules")
-        out["modules"] = {k: bool(mods.get(k, False)) if isinstance(mods, dict) else False
-                          for k in ("calendar", "weather")}
         city = str(out.get("weather_city") or "").strip()[:40]
         out["weather_city"] = city or DEFAULT_CONFIG["weather_city"]
         out["weather_provider"] = "qweather" \
@@ -176,20 +246,6 @@ class Config:
             if s and 0 < int(s) <= 30:
                 keep.append(s)
         out["qweather_indices"] = ",".join(dict.fromkeys(keep)) or "7"
-        ext = out.get("ext_modules")
-        clean_ext = {}
-        if isinstance(ext, dict):
-            for mid, mc in ext.items():
-                if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
-                    continue
-                mc = mc if isinstance(mc, dict) else {}
-                mconf = mc.get("config") if isinstance(mc.get("config"), dict) else {}
-                clean_ext[mid] = {
-                    "enabled": bool(mc.get("enabled")),
-                    "config": {str(k)[:64]: _clip_conf_val(v)
-                               for k, v in list(mconf.items())[:32]},
-                }
-        out["ext_modules"] = clean_ext
         mode = str(out.get("album_mode") or "filler")
         out["album_mode"] = mode if mode in ("filler", "page", "both") else "filler"
         out["admin_password"] = str(out.get("admin_password") or "")[:64]
@@ -199,18 +255,75 @@ class Config:
         with self._lock:
             return json.loads(json.dumps(self._data))
 
+    @property
+    def version(self):
+        with self._lock:
+            return self._version
+
     def reload(self):
         """从磁盘重新加载配置（配置向导/手动覆盖等旁路通道写入后同步内存态）。
+        读盘与提交在同一把锁内完成，避免覆盖看门狗读取期间刚保存的设置。
         返回 (prev, cur) 供调用方判断 fb 进程级配置是否变化。"""
         with self._lock:
             prev = self._data
-        data = self._load()
-        with self._lock:
-            self._data = data
-        return prev, self._data
+            data = self._load()
+            if data != prev:
+                self._data = data
+                self._version += 1
+            return prev, self._data
 
-    def update(self, patch):
+    def _is_installed(self, mid, installed_ids=None):
+        if installed_ids is None:
+            return True
+        return mid in installed_ids
+
+    def set_ext_enabled(self, mid, enabled, config=None, installed_ids=None):
+        """在锁内完成单个扩展模组的启用/停用（可选同时保存该模组配置）。"""
+        if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
+            return False, "非法模组 ID"
+        with self._lock:
+            if not self._is_installed(mid, installed_ids):
+                return False, "模组未安装"
+            data = json.loads(json.dumps(self._data))
+            ext = data.setdefault("ext_modules", {})
+            mc = ext.get(mid) or {"enabled": False, "config": {}}
+            mc["enabled"] = bool(enabled)
+            if isinstance(config, dict):
+                merged = dict(mc.get("config") or {})
+                for k, v in list(config.items())[:32]:
+                    if v == MASK and k in merged:
+                        continue
+                    merged[str(k)[:64]] = _clip_conf_val(v)
+                mc["config"] = merged
+            ext[mid] = mc
+            data = self._sanitize(data)
+            try:
+                self._write_disk(data)
+            except OSError as e:
+                return False, "配置写入失败：%s" % e
+            self._data = data
+            self._version += 1
+            return True, ""
+
+    def remove_ext(self, mid):
+        """在锁内移除已卸载模组的配置残留。"""
+        with self._lock:
+            if mid not in (self._data.get("ext_modules") or {}):
+                return True, ""
+            data = json.loads(json.dumps(self._data))
+            data["ext_modules"].pop(mid, None)
+            try:
+                self._write_disk(data)
+            except OSError as e:
+                return False, "配置写入失败：%s" % e
+            self._data = data
+            self._version += 1
+            return True, ""
+
+    def update(self, patch, installed_ids=None):
         """校验并合并补丁，原子写盘。返回 (ok, error)。"""
+        if not isinstance(patch, dict):
+            return False, "无效的配置补丁"
         clean = {}
         if "theme" in patch:
             if patch["theme"] not in THEMES:
@@ -235,15 +348,22 @@ class Config:
             ext = patch["ext_modules"]
             if not isinstance(ext, dict):
                 return False, "扩展模组配置无效"
-            clean["ext_modules"] = {
-                mid: ({"enabled": bool((mc or {}).get("enabled")),
-                       "config": {str(k)[:64]: _clip_conf_val(v)
-                                  for k, v in list(((mc or {}).get("config")
-                                                    or {}).items())[:32]}}
-                      if isinstance(mc, dict) else {"enabled": False, "config": {}})
-                for mid, mc in list(ext.items())[:64]
-                if isinstance(mid, str) and _ID_RE.fullmatch(mid)
-            }
+            clean_ext = _clean_ext_map(ext)
+            with self._lock:
+                old_ext = self._data.get("ext_modules") or {}
+            merged_ext = {}
+            for mid, mc in clean_ext.items():
+                # 安装状态由服务端文件系统决定，拒绝客户端复活已卸载模组
+                if not self._is_installed(mid, installed_ids):
+                    continue
+                old_conf = (old_ext.get(mid) or {}).get("config") or {}
+                conf = dict(old_conf)
+                for k, v in mc["config"].items():
+                    if v == MASK and k in old_conf:
+                        continue
+                    conf[k] = v
+                merged_ext[mid] = {"enabled": mc["enabled"], "config": conf}
+            clean["ext_modules"] = merged_ext
         if "rotate_seconds" in patch:
             try:
                 clean["rotate_seconds"] = min(300, max(5, int(patch["rotate_seconds"])))
@@ -258,8 +378,7 @@ class Config:
             mods = patch["modules"]
             if not isinstance(mods, dict):
                 return False, "模组配置无效"
-            clean["modules"] = {k: bool(mods.get(k, False))
-                                for k in ("calendar", "weather")}
+            clean["modules"] = {k: bool(mods[k]) for k in MODULE_KEYS if k in mods}
         if "weather_city" in patch:
             city = str(patch["weather_city"] or "").strip()
             if len(city) > 40:
@@ -275,7 +394,7 @@ class Config:
             clean["qweather_host"] = host
         if "qweather_key" in patch:
             v = str(patch["qweather_key"] or "").strip()
-            if v != "••••••••":          # 掩码表示“未修改”，不覆盖原值
+            if v != MASK:          # 掩码表示“未修改”，不覆盖原值
                 clean["qweather_key"] = v[:128]
         if "weather_location" in patch:
             clean["weather_location"] = str(
@@ -290,10 +409,12 @@ class Config:
                 return False, "相册模式无效"
             clean["album_mode"] = mode
         if "admin_password" in patch:
-            v = str(patch["admin_password"] or "").strip()
-            if v and len(v) < 6:
-                return False, "管理密码至少 6 位"
-            clean["admin_password"] = v[:64]
+            v = str(patch["admin_password"] or "")
+            if v != MASK:
+                v = v.strip()
+                if v and len(v) < 6:
+                    return False, "管理密码至少 6 位"
+                clean["admin_password"] = v[:64]
         if "refresh" in patch:
             try:
                 clean["refresh"] = min(60, max(1, int(patch["refresh"])))
@@ -307,22 +428,23 @@ class Config:
             cards = patch["cards"]
             if not isinstance(cards, dict):
                 return False, "卡片配置无效"
-            merged = dict(DEFAULT_CARDS)
-            for k in CARD_KEYS:
-                if k in cards:
-                    merged[k] = bool(cards[k])
-            clean["cards"] = merged
+            clean["cards"] = {k: bool(cards[k]) for k in CARD_KEYS if k in cards}
 
         with self._lock:
-            data = dict(self._data)
-            data.update(clean)
+            data = json.loads(json.dumps(self._data))
+            for k, v in clean.items():
+                if k in ("cards", "modules") and isinstance(v, dict):
+                    merged = dict(data.get(k) or {})
+                    merged.update(v)
+                    data[k] = merged
+                else:
+                    data[k] = v
             data = self._sanitize(data)
-            tmp = self.path + ".tmp"
             try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, self.path)
+                self._write_disk(data)
             except OSError as e:
                 return False, "配置写入失败：%s" % e
-            self._data = data
+            if data != self._data:
+                self._data = data
+                self._version += 1
         return True, ""

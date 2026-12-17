@@ -121,7 +121,11 @@ def verify(public_raw, signature, message):
 
 
 def sign(secret_raw, message):
-    """ed25519 签名，返回 64B 签名。"""
+    """ed25519 签名，返回 64B 签名。secret_raw 必须为 32 字节种子。"""
+    if not isinstance(secret_raw, (bytes, bytearray)) or len(secret_raw) != 32:
+        raise ValueError("ed25519 私钥应为 32 字节种子（当前 %s 字节）"
+                         % (len(secret_raw) if secret_raw is not None else 0))
+    secret_raw = bytes(secret_raw)
     h = hashlib.sha512(secret_raw).digest()
     a = _clamp(h[:32])
     public = _encodepoint(_mult(_B, a))
@@ -164,6 +168,9 @@ def b64d(s):
 
 def sign_package(entries, secret_raw, signer_id=""):
     """entries 不含 signature.json；返回 signature.json 的 dict。"""
+    if not isinstance(secret_raw, (bytes, bytearray)) or len(secret_raw) != 32:
+        raise ValueError("ed25519 私钥应为 32 字节种子")
+    secret_raw = bytes(secret_raw)
     digest = payload_digest(entries)
     public = _encodepoint(_mult(_B, _clamp(hashlib.sha512(secret_raw).digest()[:32])))
     sig = sign(secret_raw, bytes.fromhex(digest))
@@ -194,6 +201,10 @@ def verify_package(entries, sig_obj, trusted_keys):
         sig = b64d(sig_obj.get("signature", ""))
     except Exception:
         return "invalid", {"reason": "签名字段解码失败"}
+    if len(public) != 32:
+        return "invalid", {"reason": "公钥长度非法（应为 32 字节）"}
+    if len(sig) != 64:
+        return "invalid", {"reason": "签名长度非法（应为 64 字节）"}
     if not verify(public, sig, bytes.fromhex(digest)):
         return "invalid", {"reason": "签名验证失败"}
     kid = key_id(public)

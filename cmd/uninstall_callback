@@ -1,32 +1,48 @@
 #!/bin/bash
-# 卸载后：清理应用进程残留（含 fb 渲染进程兜底）
+# 卸载后：清理应用进程残留（仅清理归属本实例的进程，不按全机子串误杀）
 APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
+APP_BIN="${APP_DIR}/bin/dashboard.py"
+FB_BIN="${APP_DIR}/bin/fb_render.py"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
-PID_FILE="${VAR_DIR}/app.pid"
 
-if [ -f "$PID_FILE" ]; then
-    pid=$(cat "$PID_FILE" | tr -d '[:space:]')
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-        kill -KILL "$pid" 2>/dev/null
-    fi
-    rm -f "$PID_FILE"
+# 声明了 install_dep_apps=python312 作兜底：系统 python3 优先
+if ! command -v python3 >/dev/null 2>&1 && [ -d /var/apps/python312/target/bin ]; then
+    export PATH="/var/apps/python312/target/bin:$PATH"
 fi
 
-# 兜底清理显示器渲染进程：系统卸载前可能未经 main stop，
-# 且 pid 文件可能过期，故按进程表匹配 cmdline 全量清理
-kill_renderers() {
-    local sig="$1"
-    for d in /proc/[0-9]*; do
-        [ -r "$d/cmdline" ] || continue
-        cmd=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null) || continue
-        case "$cmd" in
-            *fb_render.py*) kill -"$sig" "${d#/proc/}" 2>/dev/null || true ;;
-        esac
+PY_BIN="$(command -v python3 2>/dev/null || true)"
+if [ -z "$PY_BIN" ] && [ -x /var/apps/python312/target/bin/python3 ]; then
+    PY_BIN="/var/apps/python312/target/bin/python3"
+fi
+
+if [ -n "$PY_BIN" ] && [ -x "$PY_BIN" ]; then
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        "$PY_BIN" - "$VAR_DIR" "$FB_BIN" "$APP_BIN" <<'PY' 2>/dev/null || true
+import sys
+import dash_proc
+var_dir, fb_bin, app_bin = sys.argv[1], sys.argv[2], sys.argv[3]
+for name, script in (("fb", fb_bin), ("app", app_bin)):
+    try:
+        with dash_proc.instance_lock(var_dir, name):
+            pids = dash_proc.owned_pids(var_dir, name, script)
+            if pids:
+                dash_proc.terminate_pids(pids, timeout=3.0)
+            dash_proc.clear_proc_meta(var_dir, name)
+    except Exception:
+        pass
+PY
+else
+    # 兜底：无 python3 时仅按 PID 文件结束（不按 cmdline 子串清理全机进程）
+    for f in "${VAR_DIR}/fb.pid" "${VAR_DIR}/app.pid"; do
+        [ -f "$f" ] || continue
+        pid=$(tr -d '[:space:]' < "$f" 2>/dev/null)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || true
+        fi
+        rm -f "$f"
     done
-}
-kill_renderers TERM
-sleep 1
-kill_renderers KILL
+fi
 
 # 移除显示器模式使用的 udev 规则（恢复 framebuffer 系统默认权限）
 if rm -f /etc/udev/rules.d/99-fnos-dashboard-fb.rules 2>/dev/null; then
