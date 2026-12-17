@@ -15,6 +15,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import signal
 import socket
 import stat
@@ -23,11 +24,14 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dash_proc
 from dash_config import APP_VERSION, MASK, public_config, python_exe
 from dash_modules import MODULES, calendar_payload
+
+_PHOTO_LOCK = threading.Lock()
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -135,6 +139,41 @@ def fb_bin_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fb_render.py")
 
 
+def ensure_renderer_token(var_dir):
+    """确保渲染器只读能力令牌存在（var/fb.token，0600），返回令牌字符串。
+
+    该令牌只允许读取相册信息/图片（实体屏页面需要），不授予任何管理能力。
+    """
+    path = os.path.join(var_dir, "fb.token")
+    try:
+        with open(path, "r", encoding="ascii") as f:
+            tok = f.read().strip()
+        if len(tok) >= 32:
+            return tok
+    except OSError:
+        pass
+    tok = secrets.token_hex(24)
+    try:
+        os.makedirs(var_dir, exist_ok=True)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="ascii") as f:
+            f.write(tok)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return tok
+
+
+def _read_renderer_token(var_dir):
+    try:
+        with open(os.path.join(var_dir, "fb.token"), "r", encoding="ascii") as f:
+            tok = f.read().strip()
+        return tok if len(tok) >= 32 else ""
+    except OSError:
+        return ""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "fnos-dashboard/" + APP_VERSION
     protocol_version = "HTTP/1.1"
@@ -171,15 +210,35 @@ class Handler(BaseHTTPRequestHandler):
         return peers.get(id(self.request))
 
     def _via_gateway(self):
-        """仅认可 AF_UNIX 且对端非本应用用户（SO_PEERCRED）的网关连接。"""
+        """仅认可 AF_UNIX 且对端 UID 在网关白名单内的连接（显式校验）。"""
         if getattr(self.server, "address_family", socket.AF_INET) != socket.AF_UNIX:
             return False
         cred = self._peer_cred()
         if cred is None:
-            # 平台不支持 SO_PEERCRED 时，依赖 socket 0660 + 非全员可写父目录
-            return True
+            return False      # 取不到对端凭据时默认拒绝
         _pid, uid, _gid = cred
-        return uid != os.geteuid() or uid == 0 and os.geteuid() != 0
+        if uid == os.geteuid():
+            return False      # 本应用自身进程不得冒充网关
+        return uid in _gateway_uids()
+
+    def _cookie_token(self):
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "fb_renderer" and v:
+                return v.strip()
+        return ""
+
+    def _is_renderer(self):
+        """实体屏渲染器只读身份：持有 var/fb.token 派生的头或 Cookie。"""
+        token = _read_renderer_token(self.var_dir)
+        if not token:
+            return False
+        got = (self.headers.get("X-FB-Token") or "").strip() or self._cookie_token()
+        if not got:
+            return False
+        return hmac.compare_digest(got.encode("ascii", "ignore"),
+                                   token.encode("ascii"))
 
     def _conn_loopback(self):
         try:
@@ -266,26 +325,32 @@ class Handler(BaseHTTPRequestHandler):
         pdir = os.path.join(self.var_dir, "photos")
         target = os.path.join(pdir, "current." + ext)
         tmp = "%s.%d.%d.tmp" % (target, os.getpid(), threading.get_ident())
-        try:
-            os.makedirs(pdir, exist_ok=True)
-            with open(tmp, "wb") as f:
-                f.write(body)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, target)   # 先原子落盘新图，成功后再清理旧格式文件
-        except OSError as e:
+        # 发布新图与清理旧格式必须串行：并发上传不同格式时，清理阶段
+        # 不能删掉对方刚发布的有效文件。
+        with _PHOTO_LOCK:
             try:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+                os.makedirs(pdir, exist_ok=True)
+                with open(tmp, "wb") as f:
+                    f.write(body)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, target)   # 先原子落盘新图，成功后再清理旧格式文件
+            except OSError as e:
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
+                return False, "写入失败：%s" % e
+            try:
+                for fn in os.listdir(pdir):
+                    if fn.startswith("current.") and fn != "current." + ext:
+                        try:
+                            os.unlink(os.path.join(pdir, fn))
+                        except OSError:
+                            pass
             except OSError:
                 pass
-            return False, "写入失败：%s" % e
-        try:
-            for fn in os.listdir(pdir):
-                if fn.startswith("current.") and not fn.endswith("." + ext):
-                    os.unlink(os.path.join(pdir, fn))
-        except OSError:
-            pass
         return True, ""
 
     _SECRET_KEY_RE = re.compile(r"key|token|secret|passw|^ak$|^sk$", re.I)
@@ -330,11 +395,14 @@ class Handler(BaseHTTPRequestHandler):
                     mc["config"] = self._mask_ext_config(mid, mc.get("config"))
         return cfg
 
-    def _public_cfg(self, cfg):
-        """公开接口只下发显示所需白名单字段（不含扩展配置、凭据、精确位置）。"""
-        return public_config(cfg)
+    def _public_cfg(self, cfg=None):
+        """公开接口只下发显示所需白名单字段（按配置版本缓存）。"""
+        if hasattr(self.config, "public"):
+            return self.config.public()
+        return public_config(self.config.get() if cfg is None else cfg)
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+    def _send(self, code, body, ctype="application/json; charset=utf-8",
+              extra_headers=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         elif isinstance(body, str):
@@ -343,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or ()):
+            self.send_header(k, v)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -473,21 +543,34 @@ class Handler(BaseHTTPRequestHandler):
             out = {}
             if mods.get("calendar"):
                 out["calendar"] = calendar_payload()
-            if mods.get("weather"):
-                out["weather"] = MODULES.weather(cfg)
-            ext_out = {}
-            for mid, mc in (cfg.get("ext_modules") or {}).items():
-                if not mc.get("enabled"):
-                    continue
-                ext_out[mid] = self.ext.payload(mid, mc.get("config") or {})
-            if ext_out:
-                out["ext"] = ext_out
+            ext_cfgs = {mid: mc for mid, mc in (cfg.get("ext_modules") or {}).items()
+                        if isinstance(mc, dict) and mc.get("enabled")}
+            tasks = {}
+            with ThreadPoolExecutor(max_workers=max(1, min(5, (1 if mods.get("weather") else 0) + len(ext_cfgs) or 1))) as pool:
+                if mods.get("weather"):
+                    tasks["weather"] = pool.submit(MODULES.weather, cfg)
+                for mid, mc in ext_cfgs.items():
+                    tasks[("ext", mid)] = pool.submit(self.ext.payload, mid,
+                                                      mc.get("config") or {})
+                for key, fut in tasks.items():
+                    try:
+                        val = fut.result()
+                    except Exception as e:
+                        val = {"title": key if isinstance(key, str) else key[1],
+                               "error": str(e)[:80]}
+                    if isinstance(key, str):
+                        out[key] = val
+                    else:
+                        out.setdefault("ext", {})[key[1]] = val
             self._send_json(200, {"ok": True, "modules": out,
                                   "config": self._public_cfg(cfg)})
             return
 
         # ---- 管理面：网关管理员（X-Trim-Isadmin）或有效 X-Admin-Token ----
-        if not self._is_admin():
+        # 实体屏渲染器凭 var/fb.token 只可读取相册信息/当前图（不授予管理能力）
+        renderer_photo = (path in ("/api/photos/info", "/api/photos/current")
+                          and self._is_renderer())
+        if not self._is_admin() and not renderer_photo:
             if path == "/settings" or path.startswith("/settings/") or \
                     path.startswith("/api/fb/") or path.startswith("/api/ext/") or \
                     path.startswith("/api/photos/") or \
@@ -509,7 +592,26 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/fb":
-            return self._serve_static("/fb.html")
+            full = self._static_path("/fb.html")
+            if full is None:
+                self._send_json(404, {"ok": False, "error": "Not Found"})
+                return
+            try:
+                with open(full, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self._send_json(404, {"ok": False, "error": "Not Found"})
+                return
+            extra = []
+            tok = _read_renderer_token(self.var_dir)
+            if tok:
+                from urllib.parse import parse_qs
+                q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                given = (q.get("fb_token") or [""])[0]
+                if given and hmac.compare_digest(given, tok):
+                    extra.append(("Set-Cookie",
+                                  "fb_renderer=%s; Path=/; HttpOnly; SameSite=Strict" % tok))
+            return self._send(200, body, ctype=MIME[".html"], extra_headers=extra)
         if path == "/api/fb/info":
             self._send_json(200, {"ok": True, "fb": self._fb_info()})
             return
@@ -547,10 +649,14 @@ class Handler(BaseHTTPRequestHandler):
             if not renderer:
                 state = "stopped" if stage in ("ready", "first-frame", "streaming") \
                     else (stage or ("chrome-ready" if chrome else "pending"))
-            elif stage in ("ready", "first-frame", "streaming") and age < 30:
-                state = "ready"
+            elif stage in ("first-frame", "streaming") and age < 30:
+                state = "ready"          # 仅真正写出首帧/持续出帧才算就绪
+            elif stage == "ready":
+                state = "page-ready"     # 页面就绪但尚未写出首帧
             elif stage == "error":
                 state = "error"
+            elif stage == "unsupported":
+                state = "unsupported"
             elif stage in ("download", "extract", "probe", "starting", "chrome-ready"):
                 state = stage
             else:
@@ -665,27 +771,37 @@ class Handler(BaseHTTPRequestHandler):
             if len(q) > 1:
                 from urllib.parse import parse_qs
                 filename = (parse_qs(q[1]).get("filename") or [""])[0]
-            data = self._read_body()
+            # 与前端 64MiB / ExtModules.MAX_PKG_BYTES 保持一致
+            data = self._read_body(64 * 1024 * 1024 + 1024 * 1024)
             if data is None:
                 self._send_json(400, {"ok": False, "error": "无效的包数据"})
                 return
             try:
-                manifest = self.ext.install(data, filename)
+                manifest = self.ext.install(data, filename, keep_backup=True)
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
                 return
             mid = str(manifest.get("id") or "")
-            cur_ext = self.config.get().get("ext_modules") or {}
-            if mid and mid not in cur_ext:
-                defaults = {str(f.get("field") or f.get("key") or f.get("name")):
-                            f.get("default", "")
-                            for f in (manifest.get("config_schema") or [])
-                            if isinstance(f, dict)
-                            and (f.get("field") or f.get("key") or f.get("name"))}
-                self.config.update(
-                    {"ext_modules": {**cur_ext, mid: {"enabled": False, "config": defaults}}},
-                    installed_ids=self.ext.installed_ids())
-            self._send_json(200, {"ok": True, "manifest": manifest})
+            defaults = {str(f.get("field") or f.get("key") or f.get("name")):
+                        f.get("default", "")
+                        for f in (manifest.get("config_schema") or [])
+                        if isinstance(f, dict)
+                        and (f.get("field") or f.get("key") or f.get("name"))}
+            ok, err = self.config.add_ext_defaults(
+                mid, defaults, installed_ids=self.ext.installed_ids())
+            if not ok:
+                self.ext.rollback_install(mid)
+                self._send_json(500, {"ok": False,
+                                      "error": "初始配置写入失败：%s" % err})
+                return
+            self.ext.commit_install(mid)
+            cur_cfg = self.config.get()
+            mc = (cur_cfg.get("ext_modules") or {}).get(mid) or {}
+            module = {"id": mid, "enabled": bool(mc.get("enabled")),
+                      "config": self._mask_ext_config(mid, mc.get("config") or {})}
+            self._send_json(200, {"ok": True, "manifest": manifest,
+                                  "module": module,
+                                  "config": self._admin_cfg(cur_cfg)})
             return
         if path == "/api/ext/uninstall":
             obj = self._read_json()
@@ -698,12 +814,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
                 return
-            remaining = {k: v
-                         for k, v in (self.config.get().get("ext_modules") or {}).items()
-                         if k != mid}
-            ok, err = self.config.update(
-                {"ext_modules": remaining},
-                installed_ids=self.ext.installed_ids())
+            ok, err = self.config.remove_ext(mid)
             if not ok:
                 self.ext.rollback_uninstall(trash, mid)
                 self._send_json(500, {"ok": False, "error": err})
@@ -723,8 +834,12 @@ class Handler(BaseHTTPRequestHandler):
                 mid, bool(obj.get("enabled")), config=conf,
                 installed_ids=self.ext.installed_ids())
             if ok:
-                self._send_json(200, {"ok": True,
-                                      "config": self._admin_cfg(self.config.get())})
+                cur_cfg = self.config.get()
+                mc = (cur_cfg.get("ext_modules") or {}).get(mid) or {}
+                module = {"id": mid, "enabled": bool(mc.get("enabled")),
+                          "config": self._mask_ext_config(mid, mc.get("config") or {})}
+                self._send_json(200, {"ok": True, "module": module,
+                                      "config": self._admin_cfg(cur_cfg)})
             else:
                 self._send_json(400, {"ok": False, "error": err})
             return
@@ -759,11 +874,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/photos/current":
             pp = self._photo_path()
             if pp is not None:
-                try:
-                    os.unlink(pp)
-                except OSError as e:
-                    self._send_json(500, {"ok": False, "error": "删除失败：%s" % e})
-                    return
+                with _PHOTO_LOCK:
+                    try:
+                        os.unlink(pp)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as e:
+                        self._send_json(500, {"ok": False, "error": "删除失败：%s" % e})
+                        return
             self._send_json(200, {"ok": True})
             return
         self._send_json(405, {"ok": False, "error": "Method Not Allowed"})
@@ -789,6 +907,7 @@ def restart_fb_renderer(config, var_dir, port):
         if not os.path.isfile(fb_bin):
             _fb_log(var_dir, "restart: 未拉起（缺少 %s）" % fb_bin)
             return None
+        ensure_renderer_token(var_dir)
         log_path = os.path.join(var_dir, "fb.log")
         log = None
         try:

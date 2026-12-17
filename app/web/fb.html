@@ -139,7 +139,8 @@ var PAL = {
 };
 var cfg = {}, sysData = null, modules = {}, offline = true, pages = [], pageIdx = 0,
     rotateSec = 15, albumOk = false, theme = "midnight", rotateDue = Date.now() + 15000,
-    pollSeq = 0, appliedSeq = 0, lastLayout = "", firstData = false;
+    pollSeq = 0, appliedSeq = 0, photoSeq = 0, lastLayout = "", firstData = false,
+    pollSecs = 0, lastPageKey = "", lastPageHtml = "";
 
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
@@ -257,12 +258,12 @@ function tempTile(temps,wide){
   if(wide){
     return '<div class="card">'+head
       +'<div style="display:flex;align-items:center;gap:12px;flex:1;min-height:0">'
-      +ring(Math.min(110,tconv(hi)),Number(tconv(hi)).toFixed(0),tunit(),84,"var(--warn)")
+      +ring(Math.min(110,hi),tempFmt(hi,0,false),tunit(),84,"var(--warn)")
       +'<div class="stat4" style="flex:1;min-width:0">'+statCells+'</div>'
       +'</div></div>';}
   return '<div class="card">'+head
     +'<div style="display:flex;align-items:center;gap:12px;flex:1;min-height:0">'
-    +ring(Math.min(110,tconv(hi)),Number(tconv(hi)).toFixed(0),tunit(),96,"var(--warn)")
+    +ring(Math.min(110,hi),tempFmt(hi,0,false),tunit(),96,"var(--warn)")
     +'<div class="kv">'+esc(hs.label)+'（'+esc(hs.chip)+'）</div></div>'
     +'<div class="stat4" style="flex:1;margin-top:6px">'+statCells+'</div></div>';}
 
@@ -310,12 +311,15 @@ function wxCardHtml(wx){
   var h='<div class="card"><div class="chead"><span class="t">天气</span><span class="b">'
     +esc(wx.city||"")+'</span></div>';
   var cur=wx.current||{};
-  if(wx.error&&wx.current==null&&(!wx.daily||!wx.daily.length)){
+  var hasData = (cur && (cur.temp!=null || cur.text))
+    || ((wx.daily||[]).length) || ((wx.hourly||[]).length);
+  if(wx.error&&!hasData){
     h+='<div class="err">'+esc(wx.error)+'</div>';
-  } else if(wx.current||((wx.daily||[]).length)) {
+  } else if(hasData) {
+    var srcNote = wx.error ? (wx.stale ? " · 缓存" : " · 更新失败") : "";
     h+='<div class="wx"><div class="cur"><span class="t">'
       +(cur.temp!=null?tempFmt(cur.temp,0,true):"--")+'</span>'
-      +'<span class="kv">'+esc(cur.text||"")+(wx.error?' · 缓存':"")+'</span></div><div class="fc">';
+      +'<span class="kv">'+esc(cur.text||"")+srcNote+'</span></div><div class="fc">';
     (wx.daily||[]).slice(0,5).forEach(function(d){
       h+='<div class="f"><span>'+esc((d.date||"").slice(5))+(d.text?" "+esc(d.text):"")+'</span><b>'
         +(d.max!=null?tempFmt(d.max,0,false)+"/":"")+(d.min!=null?tempFmt(d.min,0,true):"--")+'</b></div>';});
@@ -416,15 +420,21 @@ function buildPages(){
   return out;}
 function renderPage(){
   var pg=pages[pageIdx];if(!pg){return;}
-  var el=document.getElementById("page");
-  if(pg.k==="system")el.innerHTML=pageSystem(S());
-  else if(pg.k==="calwx")el.innerHTML=pageCalWeather(modules);
-  else if(pg.k==="plans")el.innerHTML=pagePlans(pg.list,pg.filler);
-  else if(pg.k==="legacy")el.innerHTML=pageLegacy(pg.p);
-  else if(pg.k==="album")el.innerHTML=pageAlbum();
-  document.getElementById("dots").innerHTML=pages.map(function(_,i){
-    return '<span class="'+(i===pageIdx?"on":"")+'">●</span>';}).join(" ");
-  document.getElementById("pg").textContent=(pageIdx+1)+"/"+pages.length;}
+  var html;
+  if(pg.k==="system")html=pageSystem(S());
+  else if(pg.k==="calwx")html=pageCalWeather(modules);
+  else if(pg.k==="plans")html=pagePlans(pg.list,pg.filler);
+  else if(pg.k==="legacy")html=pageLegacy(pg.p);
+  else if(pg.k==="album")html=pageAlbum();
+  var key=pg.k+":"+pageIdx+":"+pages.length;
+  if(key!==lastPageKey||html!==lastPageHtml){
+    var el=document.getElementById("page");
+    el.innerHTML=html;
+    document.getElementById("dots").innerHTML=pages.map(function(_,i){
+      return '<span class="'+(i===pageIdx?"on":"")+'">●</span>';}).join(" ");
+    document.getElementById("pg").textContent=(pageIdx+1)+"/"+pages.length;
+    lastPageKey=key;lastPageHtml=html;
+  }}
 
 function applyCfg(){
   theme=cfg.theme||"midnight";
@@ -440,7 +450,16 @@ function applyCfg(){
   rs.setProperty("--up",p.up);
   if(cfg.accent&&/^#[0-9a-fA-F]{6}$/.test(cfg.accent))rs.setProperty("--accent",cfg.accent);
   var nrs=Math.max(5,parseInt(cfg.rotate_seconds||15,10)||15);
-  if(nrs!==rotateSec){rotateSec=nrs;scheduleRotate();}}
+  if(nrs!==rotateSec){rotateSec=nrs;scheduleRotate();}
+  var prs=Math.max(1,Math.min(60,parseInt(cfg.refresh||2,10)||2));
+  if(prs!==pollSecs){pollSecs=prs;schedulePoll();}
+  var inches=Number(cfg.screen_inches||0),zoom=1;
+  if(inches>0){
+    var diag=Math.sqrt(Math.pow(window.innerWidth,2)+Math.pow(window.innerHeight,2));
+    var ppi=diag/inches;
+    zoom=Math.max(0.75,Math.min(2.2,ppi/150));
+  }
+  document.body.style.zoom=zoom!==1?String(zoom):"";}
 function blend(bg,fg,t){
   t=(typeof t==="number"&&isFinite(t))?t:0;
   function h2r(h){h=String(h||"#000000").replace("#","");return [parseInt(h.slice(0,2),16)||0,parseInt(h.slice(2,4),16)||0,parseInt(h.slice(4,6),16)||0];}
@@ -450,6 +469,9 @@ function scheduleRotate(){
   if(window.__rotTimer)clearInterval(window.__rotTimer);
   rotateDue=Date.now()+rotateSec*1000;
   window.__rotTimer=setInterval(safe(function(){rotateDue=Date.now()+rotateSec*1000;next();}),rotateSec*1000);}
+function schedulePoll(){
+  if(window.__pollTimer)clearInterval(window.__pollTimer);
+  window.__pollTimer=setInterval(safe(poll),pollSecs*1000);}
 function tick(){
   document.getElementById("clock").textContent=new Date().toLocaleTimeString("zh-CN",{hour12:false});
   var sd=S(); var u=(sd.host&&sd.host.uptime)||0;
@@ -472,12 +494,16 @@ function applyPoll(d){
 }
 function poll(){
   var seq=++pollSeq;
+  /* status 与 modules 作为同一代原子应用：任一到达时序号已过期则整代丢弃 */
   getJson("api/status").then(function(d){
     if(seq<appliedSeq)return;
-    applyPoll(d);
     return getJson("api/modules").then(function(md){
       if(seq<appliedSeq)return;
-      if(md.config){cfg=md.config;applyCfg();}
+      offline=false;
+      sysData=d;
+      if(d.config)cfg=d.config;
+      if(md.config)cfg=md.config;
+      applyCfg();
       modules=md.modules||{};
       appliedSeq=seq;
       pages=buildPages();if(pageIdx>=pages.length)pageIdx=0;
@@ -485,16 +511,18 @@ function poll(){
       renderPage();
     });
   }).catch(function(){if(seq>=appliedSeq)offline=true;});
-  fetch("api/photos/info").then(function(r){return r.json();})
-    .then(function(d){albumOk=!!(d&&d.ok&&d.exists);}).catch(function(){albumOk=false;});}
+  var ps=++photoSeq;
+  fetch("api/photos/info").then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
+    .then(function(d){if(ps===photoSeq)albumOk=!!(d&&d.ok&&d.exists);})
+    .catch(function(){if(ps===photoSeq)albumOk=false;});}
 function next(){if(!pages.length)return;pageIdx=(pageIdx+1)%pages.length;renderPage();}
 function safe(fn){return function(){try{fn();}catch(e){window.__lastErr=String(e&&e.message||e);}};}
 function boot(){
   /* 初始按当前布局设好档位，后续只有档位变化才重绘 */
   lastLayout=(window.innerWidth/Math.max(1,window.innerHeight)>=1.4)?"std":"cmp";
   document.body.classList.add(lastLayout);
+  pollSecs=2;schedulePoll();
   poll();
-  setInterval(safe(poll),2000);
   scheduleRotate();
   setInterval(safe(tick),500);safe(tick)();}
 window.__fbReady=function(){return firstData;};

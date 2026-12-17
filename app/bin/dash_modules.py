@@ -8,6 +8,7 @@
 """
 
 import calendar as _calendar
+import copy
 import datetime as _dt
 import gzip
 import hashlib
@@ -18,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -64,6 +66,13 @@ def _num_or_none(v):
         return None
 
 
+def _int_or_none(v):
+    n = _num_or_none(v)
+    if n is None:
+        return None
+    return int(max(0, n))
+
+
 def calendar_payload():
     today = _dt.date.today()
     first_wd, days = _calendar.monthrange(today.year, today.month)  # 周一=0
@@ -94,10 +103,14 @@ def _weather_key(cfg):
 
 
 class ModuleCache:
-    """天气 30 分钟缓存：键与结果一起发布；同键请求单飞合并，跨配置互不污染。"""
+    """天气 30 分钟缓存：键与结果一起发布；同键请求单飞；失败退避且结果一致。"""
+
+    WEATHER_TTL = 1800
+    FAIL_BACKOFF = 30.0
 
     def __init__(self):
         self._cache = {}           # key -> (fetched_monotonic, payload)
+        self._fail_until = {}      # key -> monotonic 退避截止
         self._inflight = {}        # key -> threading.Event
         self._geo = {}             # (host, city) -> (ts, location_str, name)
         self._lock = threading.Lock()
@@ -124,13 +137,24 @@ class ModuleCache:
         return json.loads(raw.decode("utf-8", "replace"))
 
     def weather(self, cfg):
-        """cfg 为全量配置；30 分钟缓存，配置变更立即刷新且只回填对应键。"""
+        """cfg 为全量配置；30 分钟缓存，配置变更立即刷新且只回填对应键。
+
+        失败后进入 30 秒退避：期间重复请求不再触发网络/执行器，返回同一份
+        结果（有旧数据则是带 stale 标记与 error 的快照）。
+        """
         key = _weather_key(cfg)
         now = time.monotonic()
         with self._lock:
+            until = self._fail_until.get(key)
+            if until is not None and now < until:
+                hit = self._cache.get(key)
+                if hit:
+                    return copy.deepcopy(hit[1])
+                return self._error_payload(cfg, "天气获取失败（退避中）")
             hit = self._cache.get(key)
-            if hit and now - hit[0] < 1800:
-                return json.loads(json.dumps(hit[1]))
+            if hit and now - hit[0] < self.WEATHER_TTL \
+                    and not (hit[1] or {}).get("error"):
+                return copy.deepcopy(hit[1])
             ev = self._inflight.get(key)
             if ev is None:
                 ev = threading.Event()
@@ -143,11 +167,8 @@ class ModuleCache:
             with self._lock:
                 hit = self._cache.get(key)
                 if hit:
-                    return json.loads(json.dumps(hit[1]))
-            return {"provider": cfg.get("weather_provider") or "open-meteo",
-                    "city": cfg.get("weather_city") or "", "current": {},
-                    "daily": [], "fetched_at": time.time(),
-                    "error": "天气获取超时"}
+                    return copy.deepcopy(hit[1])
+            return self._error_payload(cfg, "天气获取超时")
         try:
             prev = hit[1] if hit else None
             provider = cfg.get("weather_provider")
@@ -155,18 +176,31 @@ class ModuleCache:
                 payload = self._qweather(cfg)
             else:
                 payload = self._open_meteo(cfg, time.time())
-            if payload.get("error") and prev and not prev.get("error"):
-                old = json.loads(json.dumps(prev))
-                old["stale"] = True
-                old["error"] = payload.get("error", "")
-                payload = old
-            with self._lock:
-                self._cache[key] = (time.monotonic(), payload)
-            return payload
+            if payload.get("error"):
+                if prev and not prev.get("error"):
+                    old = copy.deepcopy(prev)
+                    old["stale"] = True
+                    old["error"] = payload.get("error", "")
+                    payload = old
+                with self._lock:
+                    self._cache[key] = (now, payload)
+                    self._fail_until[key] = time.monotonic() + self.FAIL_BACKOFF
+            else:
+                payload["stale"] = False
+                with self._lock:
+                    self._cache[key] = (time.monotonic(), payload)
+                    self._fail_until.pop(key, None)
+            return copy.deepcopy(payload)
         finally:
             with self._lock:
                 self._inflight.pop(key, None)
                 ev.set()
+
+    @staticmethod
+    def _error_payload(cfg, msg):
+        return {"provider": cfg.get("weather_provider") or "open-meteo",
+                "city": cfg.get("weather_city") or "", "current": {},
+                "daily": [], "fetched_at": time.time(), "error": msg}
 
     # ---- Open-Meteo（免密钥回退源）----
     def _open_meteo(self, cfg, now):
@@ -417,9 +451,6 @@ BUILTIN_TRUSTED = [
 ]
 
 
-# 官方 Plan 类模组：固定半宽拼卡。服务端在 payload 上兜底 layout=half——
-# 不依赖模组自身（旧版本模组 / 子进程兜底 error payload 没有 layout 字段），
-# 否则 fb.html 的 buildPages 会把它们归进 legacy 全宽页。
 OFFICIAL_PLAN_IDS = ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan")
 
 
@@ -427,8 +458,19 @@ def _clean_str(v, limit=40):
     return str(v if v is not None else "")[:limit]
 
 
+def _is_cache_path(name):
+    parts = name.replace("\\", "/").split("/")
+    return "__pycache__" in parts or name.endswith((".pyc", ".pyo"))
+
+
 def normalize_ext_payload(data, mod_id):
-    """输出契约规范化：嵌套数值强制收敛为数值或 None，字符串截断。"""
+    """输出契约规范化：保留 Plan 窗口全部展示字段与旧式二维 lines/bars。
+
+    - windows 保留 label/pct/reset_at/remain_s/span_s/used/total/unit；
+      数值字段仅接受数字或 None（不把 0 当缺失）。
+    - lines 规范为 [[str, str], ...]，bars 规范为 [[label, pct_or_None], ...]，
+      与 fb.html/pageLegacy、fb_render.page_ext、preview 的既有二维契约一致。
+    """
     if not isinstance(data, dict):
         return {"title": mod_id, "error": "模组返回格式无效"}
     out = {}
@@ -437,6 +479,8 @@ def normalize_ext_payload(data, mod_id):
             out[k] = _clean_str(data[k], 80)
     if out.get("layout") not in ("half", "full", None, ""):
         out.pop("layout", None)
+    if "text" in data:
+        out["text"] = _clean_str(data["text"], 120)
     if "windows" in data:
         wins = []
         if isinstance(data["windows"], list):
@@ -449,7 +493,13 @@ def normalize_ext_payload(data, mod_id):
                 wins.append({
                     "label": _clean_str(w.get("label"), 24),
                     "pct": pct,
-                    "reset": _clean_str(w.get("reset"), 32),
+                    "reset_at": _clean_str(w.get("reset_at", w.get("reset")), 32),
+                    "reset": _clean_str(w.get("reset", w.get("reset_at")), 32),
+                    "remain_s": _int_or_none(w.get("remain_s")),
+                    "span_s": _int_or_none(w.get("span_s")),
+                    "used": _clean_str(w.get("used"), 32),
+                    "total": _clean_str(w.get("total"), 32),
+                    "unit": _clean_str(w.get("unit"), 16),
                     "detail": _clean_str(w.get("detail"), 60),
                 })
         out["windows"] = wins
@@ -457,19 +507,31 @@ def normalize_ext_payload(data, mod_id):
         bars = []
         if isinstance(data["bars"], list):
             for b in data["bars"][:4]:
-                if not isinstance(b, dict):
+                if isinstance(b, dict):
+                    label = b.get("label")
+                    val = _num_or_none(b.get("value", b.get("pct")))
+                elif isinstance(b, (list, tuple)) and len(b) >= 2:
+                    label, val = b[0], _num_or_none(b[1])
+                else:
                     continue
-                val = _num_or_none(b.get("value", b.get("pct")))
-                bars.append({
-                    "label": _clean_str(b.get("label"), 24),
-                    "value": min(100.0, max(0.0, val)) if val is not None else None,
-                    "text": _clean_str(b.get("text"), 40),
-                })
+                val = min(100.0, max(0.0, val)) if val is not None else None
+                bars.append([_clean_str(label, 24), val])
         out["bars"] = bars
     if "lines" in data:
-        lines = data["lines"]
-        if isinstance(lines, list):
-            out["lines"] = [_clean_str(x, 80) for x in lines[:8]]
+        lines = []
+        if isinstance(data["lines"], list):
+            for item in data["lines"][:8]:
+                if isinstance(item, (list, tuple)):
+                    if len(item) >= 2:
+                        lines.append([_clean_str(item[0], 40),
+                                      _clean_str(item[1], 60)])
+                    elif len(item) == 1:
+                        lines.append([_clean_str(item[0], 80), ""])
+                else:
+                    lines.append([_clean_str(item, 80), ""])
+        out["lines"] = lines
+    if "extra" in data and isinstance(data["extra"], list):
+        out["extra"] = [_clean_str(x, 60) for x in data["extra"][:4]]
     return out
 
 
@@ -481,10 +543,11 @@ class ExtModules:
     def __init__(self, var_dir, etc_dir):
         self.root = os.path.join(var_dir, "modules")
         self.etc_dir = etc_dir
-        self._payload = {}       # (mod_id, gen, conf_fp) -> (ts, payload)
+        self._payload = {}       # (mod_id, gen, conf_fp) -> (ts, payload, ttl)
         self._last_good = {}     # (mod_id, conf_fp) -> payload
         self._inflight = {}      # key -> threading.Event
         self._gen = {}           # mod_id -> int（安装/卸载代次）
+        self._install_bak = {}   # mod_id -> (bak_path_or_None, mdir)
         self._payload_ttl = 30
         self._lock = threading.Lock()
         self._sem = threading.BoundedSemaphore(4)   # 限制并发模组子进程数
@@ -540,38 +603,46 @@ class ExtModules:
     def installed_ids(self):
         return {m["id"] for m in self.list()}
 
-    def install(self, data, filename):
-        """安装 .neon-dash（zip bytes）。返回 manifest dict。"""
+    @classmethod
+    def _zip_entries(cls, zf):
+        """按目录层限额读取 zip 全部文件条目（不解压到磁盘）。"""
+        total = 0
+        files = 0
+        infos = zf.infolist()
+        for info in infos:
+            if info.is_dir() or info.filename.endswith("/"):
+                continue
+            files += 1
+            total += info.file_size
+            if files > 512 or total > cls.MAX_PKG_BYTES:
+                raise ValueError("包解压总量超过 64MB 或条目过多（疑似 zip 炸弹）")
+        entries = []
+        for info in infos:
+            n = info.filename
+            if info.is_dir() or n.endswith("/"):
+                continue
+            entries.append((n, zf.read(info)))
+        return entries
+
+    def install(self, data, filename, keep_backup=False):
+        """安装 .neon-dash（zip bytes）。返回 manifest dict。
+
+        先对包内全部原始条目（含旧 SDK 可能打入的字节码）验签，再决定落盘
+        时剔除 __pycache__/*.pyc（不改变已签摘要的校验范围）。
+        keep_backup=True 时保留旧目录，供调用方在配置写失败时回滚。
+        """
         if not filename or not filename.endswith(".neon-dash"):
             raise ValueError("仅支持 .neon-dash 包")
         try:
             zf = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile:
             raise ValueError("无效的 zip 包")
-        # 先在目录层校验解压总量与条目数，避免先把 zip 炸弹读进内存
-        total = 0
-        files = 0
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            files += 1
-            total += info.file_size
-            if files > 512 or total > self.MAX_PKG_BYTES:
-                raise ValueError("包解压总量超过 64MB 或条目过多（疑似 zip 炸弹）")
-        entries = []
-        for info in zf.infolist():
-            n = info.filename
-            if info.is_dir() or n.endswith("/"):
-                continue
-            parts = n.replace("\\", "/").split("/")
-            if "__pycache__" in parts or n.endswith((".pyc", ".pyo")):
-                continue
-            entries.append((n, zf.read(info)))
-        if "manifest.json" not in dict(entries):
+        entries_all = self._zip_entries(zf)
+        entry_map = dict(entries_all)
+        if "manifest.json" not in entry_map:
             raise ValueError("缺少 manifest.json")
-        manifest = {}
         try:
-            manifest = json.loads(dict(entries)["manifest.json"].decode("utf-8"))
+            manifest = json.loads(entry_map["manifest.json"].decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise ValueError("manifest.json 解析失败")
         if not isinstance(manifest, dict):
@@ -579,30 +650,34 @@ class ExtModules:
         mod_id = str(manifest.get("id", ""))
         if not _ID_RE.fullmatch(mod_id):
             raise ValueError("manifest.id 非法（限 a-z0-9_-，≤32 字符）")
-        if manifest.get("entry", "mod.py") not in dict(entries):
+        if manifest.get("entry", "mod.py") not in entry_map:
             raise ValueError("缺少入口文件 %r" % manifest.get("entry"))
 
-        # 签名验证：invalid 直接拒绝（防篡改）；unsigned/untrusted 警示放行
-        entry_map = dict(entries)
+        # 签名验证作用于包内全部非 signature.json 条目
         sig_entry = entry_map.get("signature.json")
         trusted = self.keys()
-        payload = [(n, c) for n, c in entries if n != "signature.json"]
-        sig_digest = hashlib.sha256(
-            json.dumps(json.loads(sig_entry.decode("utf-8")), sort_keys=True)
-            .encode("utf-8")).hexdigest() if sig_entry is not None else ""
+        payload_all = [(n, c) for n, c in entries_all if n != "signature.json"]
+        sig_digest = ""
         if sig_entry is not None:
             try:
                 sig_obj = json.loads(sig_entry.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 raise ValueError("signature.json 解析失败")
-            status, info = neon_crypto.verify_package(payload, sig_obj, trusted)
+            if not isinstance(sig_obj, dict):
+                raise ValueError("signature.json 应为对象")
+            sig_digest = hashlib.sha256(
+                json.dumps(sig_obj, sort_keys=True).encode("utf-8")).hexdigest()
+            status, info = neon_crypto.verify_package(payload_all, sig_obj, trusted)
             if status == "invalid":
                 raise ValueError("签名验证失败，已拒绝安装：%s"
                                  % info.get("reason", ""))
         else:
             status, info = "unsigned", {}
 
-        pkg_digest = neon_crypto.payload_digest(payload)
+        pkg_digest = neon_crypto.payload_digest(payload_all)
+        write_entries = [(n, c) for n, c in payload_all if not _is_cache_path(n)]
+        installed_digest = neon_crypto.payload_digest(write_entries)
+
         with self._id_lock(mod_id):
             mdir = self._mod_dir(mod_id)
             os.makedirs(self.root, exist_ok=True)
@@ -611,10 +686,11 @@ class ExtModules:
             bak = "%s.bak.%s" % (mdir, suffix)
             shutil.rmtree(tmp, ignore_errors=True)
             os.makedirs(tmp, exist_ok=False)
+            had_old = os.path.isdir(mdir)
             swapped = False
             try:
                 tmp_real = os.path.realpath(tmp)
-                for n, c in payload:
+                for n, c in write_entries:
                     dest = os.path.realpath(os.path.join(tmp, n))
                     if dest == tmp_real or not dest.startswith(tmp_real + os.sep):
                         raise ValueError("包内路径非法：%r" % n)
@@ -623,9 +699,11 @@ class ExtModules:
                         f.write(c)
                 with open(os.path.join(tmp, ".verify.json"), "w", encoding="utf-8") as f:
                     json.dump({"status": status, "at": time.time(),
-                               "pkg_digest": pkg_digest, "sig_digest": sig_digest,
+                               "pkg_digest": pkg_digest,
+                               "installed_digest": installed_digest,
+                               "sig_digest": sig_digest,
                                **info}, f, ensure_ascii=False)
-                if os.path.isdir(mdir):
+                if had_old:
                     os.replace(mdir, bak)
                     swapped = True
                 os.replace(tmp, mdir)
@@ -634,7 +712,11 @@ class ExtModules:
                 if swapped and not os.path.exists(mdir) and os.path.exists(bak):
                     os.replace(bak, mdir)
                 raise
-            shutil.rmtree(bak, ignore_errors=True)
+            if keep_backup:
+                with self._lock:
+                    self._install_bak[mod_id] = (bak if had_old else None, mdir)
+            else:
+                shutil.rmtree(bak, ignore_errors=True)
             with self._lock:
                 self._gen[mod_id] = self._gen.get(mod_id, 0) + 1
                 self._payload = {k: v for k, v in self._payload.items()
@@ -643,6 +725,30 @@ class ExtModules:
                                    if k[0] != mod_id}
         manifest["_verify"] = {"status": status, **info}
         return manifest
+
+    def commit_install(self, mod_id):
+        with self._lock:
+            tok = self._install_bak.pop(mod_id, None)
+        if tok and tok[0]:
+            shutil.rmtree(tok[0], ignore_errors=True)
+
+    def rollback_install(self, mod_id):
+        with self._lock:
+            tok = self._install_bak.pop(mod_id, None)
+        if not tok:
+            return
+        bak, mdir = tok
+        if bak and os.path.exists(bak):
+            shutil.rmtree(mdir, ignore_errors=True)
+            os.replace(bak, mdir)
+        elif not bak:
+            shutil.rmtree(mdir, ignore_errors=True)
+        with self._lock:
+            self._gen[mod_id] = self._gen.get(mod_id, 0) + 1
+            self._payload = {k: v for k, v in self._payload.items()
+                             if k[0] != mod_id}
+            self._last_good = {k: v for k, v in self._last_good.items()
+                               if k[0] != mod_id}
 
     def uninstall(self, mod_id):
         """原子移除模组目录：先改名到隔离区，配置落盘失败可回滚。返回回滚令牌。"""
@@ -671,7 +777,11 @@ class ExtModules:
             os.replace(trash, mdir)
 
     def payload(self, mod_id, mod_conf):
-        """调用模组 get_payload：缓存键含配置指纹与安装代次；同键单飞；并发上限 4。"""
+        """调用模组 get_payload：缓存键含配置指纹与安装代次；同键单飞；并发上限 4。
+
+        失败结果同样写入缓存并带退避（10 秒），避免每请求重复拉起子进程；
+        有上次成功结果时返回带 stale 标记的同一份快照。
+        """
         now = time.monotonic()
         conf = dict(mod_conf or {})
         conf_fp = hashlib.sha256(json.dumps(
@@ -682,8 +792,8 @@ class ExtModules:
         key = (mod_id, gen, conf_fp)
         with self._lock:
             cached = self._payload.get(key)
-            if cached and now - cached[0] < self._payload_ttl:
-                return json.loads(json.dumps(cached[1]))
+            if cached and now - cached[0] < cached[2]:
+                return copy.deepcopy(cached[1])
             ev = self._inflight.get(key)
             if ev is None:
                 ev = threading.Event()
@@ -691,13 +801,12 @@ class ExtModules:
                 owner = True
             else:
                 owner = False
-            stale = self._payload.get((mod_id, 0, conf_fp))
         if not owner:
             ev.wait(timeout=18)
             with self._lock:
                 hit = self._payload.get(key)
                 if hit:
-                    return json.loads(json.dumps(hit[1]))
+                    return copy.deepcopy(hit[1])
             return {"title": mod_id, "error": "模组执行超时"}
         try:
             with self._sem:
@@ -706,20 +815,22 @@ class ExtModules:
             if mod_id in OFFICIAL_PLAN_IDS:
                 data.setdefault("layout", "half")
             good_key = (mod_id, conf_fp)
+            ttl = self._payload_ttl
             if data.get("error"):
                 with self._lock:
                     prev_good = self._last_good.get(good_key)
                 if prev_good is not None:
-                    stale = json.loads(json.dumps(prev_good))
+                    stale = copy.deepcopy(prev_good)
                     stale["stale"] = True
                     stale["error"] = data["error"]
-                    return stale
+                    data = stale
+                ttl = 10
             else:
                 with self._lock:
-                    self._last_good[good_key] = json.loads(json.dumps(data))
+                    self._last_good[good_key] = copy.deepcopy(data)
             with self._lock:
-                self._payload[key] = (time.monotonic(), data)
-            return data
+                self._payload[key] = (time.monotonic(), data, ttl)
+            return copy.deepcopy(data)
         finally:
             with self._lock:
                 self._inflight.pop(key, None)
@@ -735,12 +846,28 @@ class ExtModules:
             entry = str(manifest.get("entry", "mod.py"))
             runner = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "neon_mod_runner.py")
-            # 凭据经 stdin 传入子进程，不出现在 /proc/<pid>/cmdline
+            # 凭据经 stdin 传入子进程，不出现在 /proc/<pid>/cmdline；
+            # 输出写入临时文件并有界读取，避免恶意模组大量输出占满内存
             conf_bytes = json.dumps(conf, ensure_ascii=False).encode("utf-8")
-            proc = subprocess.run(
-                [python_exe(), runner, mdir, entry],
-                input=conf_bytes, capture_output=True, timeout=15)
-            out = proc.stdout.decode("utf-8", "replace").strip()
+            cap = 256 * 1024
+            with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+                proc = subprocess.Popen(
+                    [python_exe(), runner, mdir, entry],
+                    stdin=subprocess.PIPE, stdout=out_f, stderr=err_f)
+                try:
+                    proc.communicate(input=conf_bytes, timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise
+                out_f.seek(0, os.SEEK_END)
+                osize = out_f.tell()
+                out_f.seek(max(0, osize - cap))
+                out = out_f.read().decode("utf-8", "replace").strip()
+                err_f.seek(0, os.SEEK_END)
+                esize = err_f.tell()
+                err_f.seek(max(0, esize - cap))
+                err_txt = err_f.read().decode("utf-8", "replace")
             parsed = None
             if out:
                 try:
@@ -755,7 +882,7 @@ class ExtModules:
             if isinstance(parsed, dict):
                 data = parsed
             else:
-                err_lines = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+                err_lines = err_txt.strip().splitlines()
                 err = err_lines[-1].strip() if err_lines else ""
                 data = {"title": mod_id,
                         "error": (err or "exit %s" % proc.returncode)[:100]}
@@ -765,33 +892,31 @@ class ExtModules:
             data = {"title": mod_id, "error": str(e)[:100]}
         return data
 
-    @staticmethod
-    def _pkg_digest(zf):
-        """预装包内容摘要（payload 各文件，排除 signature.json 与缓存）。"""
-        entries = []
-        for n in sorted(zf.namelist()):
-            if n.endswith("/") or n == "signature.json":
-                continue
-            parts = n.replace("\\", "/").split("/")
-            if "__pycache__" in parts or n.endswith((".pyc", ".pyo")):
-                continue
-            entries.append((n, zf.read(n)))
-        return neon_crypto.payload_digest(entries)
+    @classmethod
+    def _pkg_digest(cls, zf):
+        """预装包内容摘要（与验签范围一致：全部非 signature.json 条目）。"""
+        entries = cls._zip_entries(zf)
+        return neon_crypto.payload_digest(
+            [(n, c) for n, c in entries if n != "signature.json"])
 
     @staticmethod
-    def _pkg_sig_digest(zf):
-        try:
-            obj = json.loads(zf.read("signature.json").decode("utf-8"))
-            return hashlib.sha256(
-                json.dumps(obj, sort_keys=True).encode("utf-8")).hexdigest()
-        except (KeyError, ValueError, UnicodeDecodeError):
+    def _pkg_sig_digest_from_entries(emap):
+        sig_entry = emap.get("signature.json")
+        if sig_entry is None:
             return ""
+        try:
+            obj = json.loads(sig_entry.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return ""
+        if not isinstance(obj, dict):
+            return ""
+        return hashlib.sha256(
+            json.dumps(obj, sort_keys=True).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _dir_digest(mdir):
-        """已装模组目录的同样口径摘要（排除 .verify.json 与缓存）。"""
-        h = hashlib.sha256()
-        found = []
+        """已装模组目录摘要：与 neon_crypto.payload_digest 同算法。"""
+        entries = []
         for root, dirs, names in os.walk(mdir):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
             for n in names:
@@ -801,17 +926,15 @@ class ExtModules:
                 rel = rel.replace(os.sep, "/")
                 if rel == ".verify.json":
                     continue
-                found.append(rel)
-        for rel in sorted(found):
-            with open(os.path.join(mdir, rel), "rb") as f:
-                h.update(rel.encode("utf-8") + b"\0")
-                h.update(f.read() + b"\0")
-        return h.hexdigest()
+                with open(os.path.join(mdir, rel), "rb") as f:
+                    entries.append((rel, f.read()))
+        return neon_crypto.payload_digest(entries)
 
     def preinstall(self, bundled_dir):
         """把应用自带（官方签名）的 .neon-dash 预装到本地。
 
-        版本变化、内容变化或签名变化（同版本补签）时覆盖；三者皆同才跳过。
+        版本、签名摘要、包摘要与已装目录内容摘要全部一致才跳过；
+        摘要与验签同口径，容量限制在读内容前生效。
         """
         try:
             files = sorted(f for f in os.listdir(bundled_dir)
@@ -822,10 +945,12 @@ class ExtModules:
             path = os.path.join(bundled_dir, fn)
             try:
                 with zipfile.ZipFile(path) as zf:
-                    manifest = json.loads(zf.read("manifest.json")
-                                          .decode("utf-8"))
-                    digest = self._pkg_digest(zf)
-                    sig_digest = self._pkg_sig_digest(zf)
+                    entries = self._zip_entries(zf)
+                    emap = dict(entries)
+                    manifest = json.loads(emap["manifest.json"].decode("utf-8"))
+                    digest = neon_crypto.payload_digest(
+                        [(n, c) for n, c in entries if n != "signature.json"])
+                    sig_digest = self._pkg_sig_digest_from_entries(emap)
                 mod_id = str(manifest.get("id", ""))
                 if not _ID_RE.fullmatch(mod_id):
                     continue
@@ -839,9 +964,13 @@ class ExtModules:
                         with open(os.path.join(mdir, ".verify.json"),
                                   "r", encoding="utf-8") as f:
                             ver = json.load(f)
+                        installed_ok = (
+                            ver.get("installed_digest") == self._dir_digest(mdir)
+                            if ver.get("installed_digest") is not None
+                            else ver.get("pkg_digest") == self._dir_digest(mdir))
                         if (same_ver and ver.get("pkg_digest") == digest
                                 and ver.get("sig_digest", "") == sig_digest
-                                and self._dir_digest(mdir) == digest):
+                                and installed_ok):
                             continue  # 同版本、同内容、同签名，已预装
                     except (OSError, ValueError):
                         pass

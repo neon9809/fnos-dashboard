@@ -42,6 +42,8 @@ function poll() {
         c.temp_unit !== cfg.temp_unit || c.refresh !== cfg.refresh) {
       cfg = normalizeCfg(c);
       applyConfig();
+      lastTempJson = "";     // 温度单位变化需立即重绘传感器数值
+      if (lastStats) render(lastStats);
       restartTimer();   // 刷新间隔变更需重建定时器
     }
     lastStats = data.stats;

@@ -118,12 +118,110 @@ let svg = G.ring(50, 50, "%", 96, "#fff");
 assert(svg.indexOf('<g transform="rotate(-90 ') !== -1, "ring circles rotated in <g>");
 ok("ring label stays upright");
 
-// 9) poll 404/非 ok JSON 不标记在线/就绪
-global.fetch = () => Promise.resolve({ ok: false, status: 404,
-  json: () => Promise.resolve({ ok: false, error: "Not Found" }) });
-G.offline = true; G.firstData = false;
-G.poll();
-realSetTimeout(() => {
+// 10) 天气首取失败（无数据）不得显示“缓存”
+let wxErr = G.wxCardHtml({ provider: "open-meteo", city: "x", current: {},
+  daily: [], error: "网络错误" });
+assert(wxErr.indexOf("网络错误") !== -1 && wxErr.indexOf("缓存") === -1,
+  "first failure must not claim stale cache");
+let wxStale = G.wxCardHtml({ provider: "open-meteo", city: "x",
+  current: { temp: 20, text: "晴" }, daily: [{ date: "2026-12-17", max: 21, min: 10 }],
+  error: "网络错误", stale: true });
+assert(wxStale.indexOf("缓存") !== -1, "stale fallback labelled cache");
+ok("weather first-failure vs stale cache label");
+
+// 11) 华氏度下温度环仍按摄氏刻度（40°C 不因显示 104℉ 变满环）
+G.cfg = { theme: "midnight", temp_unit: "F", rotate_seconds: 15, refresh: 2 };
+G.applyCfg();
+const origRing = G.ring;
+const ringCalls = [];
+G.ring = function (pct, val, unit, size, color, tick) {
+  ringCalls.push({ pct: pct, val: val, unit: unit });
+  return origRing.apply(null, arguments);
+};
+G.tempTile([{ label: "CPU", chip: "coretemp", celsius: 40 }], true);
+G.ring = origRing;
+assert(ringCalls.length === 1 && ringCalls[0].pct === 40,
+  "temp ring scale stays Celsius: " + JSON.stringify(ringCalls[0]));
+assert(ringCalls[0].val === "104" && ringCalls[0].unit === "℉",
+  "temp ring label shows Fahrenheit");
+ok("temp ring scale independent of unit");
+
+// 12) 刷新间隔随 cfg.refresh 重建；screen_inches 产生缩放
+G.cfg = { theme: "midnight", rotate_seconds: 15, refresh: 30, screen_inches: 24 };
+G.applyCfg();
+assert(timers.filter(t => !t.cleared && t.ms === 30000).length === 1,
+  "poll timer rescheduled to 30s");
+assert(document.body.style.zoom === "0.75", "body zoom for 24 inch: " + document.body.style.zoom);
+G.cfg = { theme: "midnight", rotate_seconds: 15, refresh: 2, screen_inches: 0 };
+G.applyCfg();
+assert(document.body.style.zoom === "", "zoom cleared when screen_inches=0");
+ok("poll interval and screen_inches zoom");
+
+// 13) 相同页面内容不重复重建 DOM
+let htmlSets = 0, curHtml = "";
+Object.defineProperty(elements.page, "innerHTML", {
+  get() { return curHtml; },
+  set(v) { curHtml = v; htmlSets++; },
+  configurable: true
+});
+G.pages = [{ k: "system" }];
+G.pageIdx = 0;
+G.sysData = { stats: { cpu: { usage: 10, cores: [], core_count: 1, load: [0, 0, 0] },
+  memory: {}, disks: [], net: { ifaces: [] }, temps: { sensors: [] } } };
+G.renderPage();
+G.renderPage();
+assert(htmlSets === 1, "unchanged page must not rebuild DOM, sets=" + htmlSets);
+G.sysData.stats.cpu.usage = 55;
+G.renderPage();
+assert(htmlSets === 2, "changed data re-renders");
+ok("renderPage skips identical DOM rebuild");
+
+// 14) poll 乱序：status/modules 作为同一代原子应用，不混代
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+function okResp(data) {
+  return { ok: true, json: () => Promise.resolve(data) };
+}
+const d1s = deferred(), d2s = deferred(), d2m = deferred();
+let statusCalls = 0;
+global.fetch = function (url) {
+  if (url === "api/status") {
+    statusCalls++;
+    return statusCalls === 1 ? d1s.promise : d2s.promise;
+  }
+  if (url === "api/modules") return d2m.promise;
+  if (url === "api/photos/info") return Promise.resolve(okResp({ ok: true, exists: false }));
+  return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ ok: false }) });
+};
+G.appliedSeq = 0; G.pollSeq = 0; G.firstData = false; G.offline = true;
+G.poll();               // 第 1 轮 status 挂起
+G.poll();               // 第 2 轮 status 挂起
+(async function () {
+  // 第 2 轮先返回（含新版主机与模组），置为已应用第 2 代
+  d2s.resolve(okResp({ ok: true, config: { theme: "midnight", refresh: 2, rotate_seconds: 15 },
+    stats: { host: { hostname: "host2" }, cpu: {}, memory: {}, disks: [], net: { ifaces: [] }, temps: { sensors: [] } } }));
+  await new Promise(r => realSetTimeout(r, 10));
+  d2m.resolve(okResp({ ok: true, config: { theme: "midnight", refresh: 2, rotate_seconds: 15 },
+    modules: { calendar: { year: 2026, month: 12, day: 17, weekday: "周三", weeks: [] } } }));
+  await new Promise(r => realSetTimeout(r, 10));
+  // 第 1 轮旧 status 后到，不得覆盖第 2 代，也不得再请求第 1 轮 modules
+  d1s.resolve(okResp({ ok: true, config: { theme: "midnight", refresh: 2, rotate_seconds: 15 },
+    stats: { host: { hostname: "host1" }, cpu: {}, memory: {}, disks: [], net: { ifaces: [] }, temps: { sensors: [] } } }));
+  await new Promise(r => realSetTimeout(r, 20));
+  assert(G.sysData.stats.host.hostname === "host2", "stale poll must not overwrite status");
+  assert(G.modules.calendar && G.pages.some(p => p.k === "calwx"), "modules from gen 2 applied");
+  assert(G.appliedSeq === 2, "appliedSeq is gen 2");
+  ok("poll status/modules applied atomically (no mixed generation)");
+
+  // 9) poll 404/非 ok JSON 不标记在线/就绪
+  global.fetch = () => Promise.resolve({ ok: false, status: 404,
+    json: () => Promise.resolve({ ok: false, error: "Not Found" }) });
+  G.offline = true; G.firstData = false; G.pollSeq = 0; G.appliedSeq = 0;
+  G.poll();
+  await new Promise(r => realSetTimeout(r, 30));
   assert(window.__fbReady() === false, "404 must not mark page ready");
   console.log("ALL_OK");
-}, 50);
+})().catch(function (e) { console.error("FAIL async: " + (e && e.stack || e)); process.exit(1); });

@@ -94,6 +94,8 @@ class _FakeWS:
             data = self._recv_frame(conn)
             self.received.append(json.loads(data))
             msg = json.loads(data)
+            if self.mode == "slow-ready":
+                time.sleep(2.2)
             resp = json.dumps({"id": msg.get("id"),
                                "result": {"result": {"value": 1}}}).encode()
             conn.sendall(self._frame(resp))
@@ -180,6 +182,26 @@ class CdpTests(unittest.TestCase):
             ok = d.wait_ready(timeout=3)
             self.assertTrue(ok)
             self.assertEqual(ws.received[0]["method"], "Runtime.evaluate")
+        finally:
+            ws.stop()
+
+    def test_wait_ready_accepts_slow_response(self):
+        ws = _FakeWS("slow-ready")
+        try:
+            sock = ws.client_sock()
+            key = base64.b64encode(os.urandom(16)).decode()
+            sock.sendall(("GET /devtools/page/1 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                          "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                          "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                          % key).encode())
+            resp = b""
+            while b"\r\n\r\n" not in resp:
+                resp += sock.recv(4096)
+            d = _bare_driver(sock)
+            t0 = time.time()
+            ok = d.wait_ready(timeout=5)
+            self.assertTrue(ok)
+            self.assertGreater(time.time() - t0, 1.8)
         finally:
             ws.stop()
 

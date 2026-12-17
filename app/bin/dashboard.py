@@ -22,6 +22,7 @@
 """
 
 import argparse
+import json
 import os
 import signal
 import socket
@@ -114,6 +115,8 @@ def main():
     dash_http.Handler.http_port = args.port
     # 默认不把 TCP 回环当作管理员：本地开发需显式 --allow-loopback-admin 或设置管理密码
     dash_http.Handler.allow_loopback_admin = bool(args.allow_loopback_admin)
+    # 实体屏只读相册令牌（0600）；Chrome 页面通过一次性查询参数换取 HttpOnly Cookie
+    dash_http.ensure_renderer_token(var_dir)
 
     app_name = os.environ.get("TRIM_APPNAME", "neon-dashboard")
     # 网关前缀：cmd/main 统一注入（TRIM_GATEWAY_PREFIX）；未注入时按官方文档
@@ -140,10 +143,20 @@ def main():
         fb_render.write_boot_state(var_dir, "probe", 0)
         try:
             chrome = fb_render.find_chrome()
-            if not chrome:
+            if not chrome and fb_render.chrome_supported_arch():
                 chrome = fb_render.ensure_chrome(
                     var_dir, progress=lambda st, p:
                     fb_render.write_boot_state(var_dir, st, p))
+            if not chrome:
+                import platform
+                msg = "未找到可用浏览器且当前架构 %s 不支持自动下载" \
+                    % (platform.machine() or "unknown")
+                fb_render.write_boot_state_file(var_dir, {
+                    "stage": "unsupported", "pct": 0, "error": msg,
+                    "pid": os.getpid(), "ts": time.time(),
+                })
+                print("[dashboard] %s" % msg, flush=True)
+                return
             fb_render.write_boot_state(var_dir, "chrome-ready", 100)
             print("[dashboard] 渲染内核就绪：%s" % chrome, flush=True)
         except Exception as e:
@@ -209,6 +222,8 @@ def main():
 
     # 配置看门狗：配置向导/手动覆盖等旁路通道改写 config.json 后，
     # 2 秒内检测 fb 进程级配置变化并重启渲染进程（其余配置本就热加载）
+    last_load_err = [""]
+
     def _watchdog():
         while True:
             time.sleep(2)
@@ -217,13 +232,19 @@ def main():
             except Exception:
                 continue
             try:
+                err = cfg.load_error
+                if err != last_load_err[0]:
+                    last_load_err[0] = err
+                    if err:
+                        print("[fnos-dashboard] 配置重载警告：%s" % err, flush=True)
                 if dash_http.fb_restart_needed(prev, cur):
                     dash_http.restart_fb_renderer(cfg, var_dir, args.port)
             except Exception as e:
                 print("[fnos-dashboard] fb 看门狗异常：%r" % e, flush=True)
     threading.Thread(target=_watchdog, daemon=True).start()
 
-    # 渲染进程看门狗：fb_enabled 且 /dev/fb0 存在时，本实例渲染进程不在就自动拉起
+    # 渲染进程看门狗：fb_enabled 且 /dev/fb0 存在时，本实例渲染进程不在就自动拉起；
+    # 无可用浏览器且架构不支持自动下载（或等待下载中）时不空转补拉。
     def _fb_liveness():
         while True:
             time.sleep(15)
@@ -233,10 +254,22 @@ def main():
                     continue
                 alive = bool(dash_proc.owned_pids(
                     var_dir, "fb", dash_http.fb_bin_path()))
-                if not alive:
-                    print("[fnos-dashboard] fb_render 不在运行，自动拉起",
-                          flush=True)
-                    dash_http.restart_fb_renderer(cfg, var_dir, args.port)
+                if alive:
+                    continue
+                boot = {}
+                try:
+                    with open(os.path.join(var_dir, "boot_state.json"), "r",
+                              encoding="utf-8") as fh:
+                        boot = json.load(fh)
+                except (OSError, ValueError):
+                    pass
+                if boot.get("stage") in ("unsupported", "download", "extract", "probe"):
+                    continue
+                if not fb_render.find_chrome() and not fb_render.chrome_supported_arch():
+                    continue
+                print("[fnos-dashboard] fb_render 不在运行，自动拉起",
+                      flush=True)
+                dash_http.restart_fb_renderer(cfg, var_dir, args.port)
             except Exception as e:
                 print("[fnos-dashboard] fb 存活看门狗异常：%r" % e, flush=True)
     threading.Thread(target=_fb_liveness, daemon=True).start()

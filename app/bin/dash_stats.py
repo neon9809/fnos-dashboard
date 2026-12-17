@@ -72,22 +72,6 @@ class Stats:
                     freqs.append(cur_mhz)
         except (OSError, ValueError):
             pass
-        # ARM 等平台 /proc/cpuinfo 有 processor 但无 cpu MHz：逐核回退 cpufreq
-        if not freqs or not any(f > 0 for f in freqs):
-            freqs = []
-            for i in range(256):
-                mhz = 0.0
-                for fn in ("scaling_cur_freq", "cpuinfo_cur_freq"):
-                    try:
-                        with open("/sys/devices/system/cpu/cpu%d/cpufreq/%s"
-                                  % (i, fn), "r") as f:
-                            mhz = int(f.read().strip()) / 1000.0
-                        break
-                    except (OSError, ValueError):
-                        continue
-                if mhz <= 0 and i >= max(1, len(cores)):
-                    break
-                freqs.append(mhz)
         try:
             with open("/proc/stat", "r") as f:
                 for line in f:
@@ -104,6 +88,23 @@ class Stats:
                         cores[int(parts[0][3:])] = nums
         except (OSError, ValueError):
             pass
+        # ARM 等平台无 cpu MHz，或部分核频率为 0：逐核回退 cpufreq
+        n_cpu = max(len(cores), len(freqs))
+        if n_cpu and (len(freqs) < n_cpu or any(f <= 0 for f in freqs)):
+            full = []
+            for i in range(n_cpu):
+                mhz = freqs[i] if i < len(freqs) else 0.0
+                if mhz <= 0:
+                    for fn in ("scaling_cur_freq", "cpuinfo_cur_freq"):
+                        try:
+                            with open("/sys/devices/system/cpu/cpu%d/cpufreq/%s"
+                                      % (i, fn), "r") as f:
+                                mhz = int(f.read().strip()) / 1000.0
+                            break
+                        except (OSError, ValueError):
+                            continue
+                full.append(mhz)
+            freqs = full
         if not total:
             return {"usage": 0.0, "cores": [], "core_count": len(cores),
                     "load": [0.0, 0.0, 0.0]}

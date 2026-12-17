@@ -1396,6 +1396,7 @@ class ChromeDriver:
         self.session = None
         self.ws = None
         self._pending_events = []
+        self._var_dir = os.environ.get("TRIM_PKGVAR", "")
         argv = [chrome_bin, "--headless", "--remote-debugging-port=0",
                 "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
                 "--hide-scrollbars", "--window-size=%d,%d" % (w, h),
@@ -1405,6 +1406,11 @@ class ChromeDriver:
             self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                       stdout=self._errf, stderr=subprocess.STDOUT,
                                       start_new_session=True)
+            try:
+                import dash_proc
+                dash_proc.write_group_meta(self._var_dir, "chrome", self.p.pid)
+            except Exception:
+                pass
             if self.transport == "ws":
                 self._ws_connect(log_path)
                 self.session = None          # page 级 socket 无需 sessionId
@@ -1473,7 +1479,10 @@ class ChromeDriver:
         self._ws_sock.sendall(req.encode())
         resp = b""
         while b"\r\n\r\n" not in resp:
-            chunk = self._ws_sock.recv(4096)
+            try:
+                chunk = self._ws_sock.recv(4096)
+            except OSError as e:
+                raise ConnectionError("websocket 握手被关闭 (%s)" % e) from e
             if not chunk:
                 raise ConnectionError("websocket 握手被关闭")
             resp += chunk
@@ -1494,6 +1503,14 @@ class ChromeDriver:
         self._ws_sock.sendall(hdr + mask + bytes(
             b ^ mask[i % 4] for i, b in enumerate(data)))
 
+    def _ws_read(self, n=65536):
+        try:
+            return self._ws_sock.recv(n)
+        except (socket.timeout, TimeoutError):
+            raise
+        except OSError as e:
+            raise ConnectionError("CDP websocket EOF (%s)" % e) from e
+
     def _ws_recv_msg(self):
         """读取一条完整文本消息；EOF/关闭帧立即抛 ConnectionError，不空转。
 
@@ -1503,7 +1520,7 @@ class ChromeDriver:
         frag_op = None
         while True:
             while len(self._ws_buf) < 2:
-                chunk = self._ws_sock.recv(65536)
+                chunk = self._ws_read()
                 if not chunk:
                     raise ConnectionError("CDP websocket EOF")
                 self._ws_buf += chunk
@@ -1515,7 +1532,7 @@ class ChromeDriver:
             off = 2
             if ln == 126:
                 while len(self._ws_buf) < 4:
-                    chunk = self._ws_sock.recv(65536)
+                    chunk = self._ws_read()
                     if not chunk:
                         raise ConnectionError("CDP websocket EOF")
                     self._ws_buf += chunk
@@ -1523,7 +1540,7 @@ class ChromeDriver:
                 off = 4
             elif ln == 127:
                 while len(self._ws_buf) < 10:
-                    chunk = self._ws_sock.recv(65536)
+                    chunk = self._ws_read()
                     if not chunk:
                         raise ConnectionError("CDP websocket EOF")
                     self._ws_buf += chunk
@@ -1533,7 +1550,7 @@ class ChromeDriver:
                 off += 4
             need = off + ln
             while len(self._ws_buf) < need:
-                chunk = self._ws_sock.recv(65536)
+                chunk = self._ws_read()
                 if not chunk:
                     raise ConnectionError("CDP websocket EOF")
                 self._ws_buf += chunk
@@ -1642,7 +1659,8 @@ class ChromeDriver:
 
     def wait_ready(self, timeout=20):
         """先发查询、后读匹配响应。空闲通道也能收到第一条查询；
-        通道 EOF/错误响应/超时按剩余时间传播，不阻塞在无关消息上。"""
+        单次响应可占满剩余时间（支持慢响应）；EOF/错误响应立即传播，
+        超时只在总截止时间到达后报出。"""
         deadline = time.time() + timeout
         expr = "window.__fbReady ? (window.__fbReady()?1:0) : 0"
         while True:
@@ -1652,8 +1670,13 @@ class ChromeDriver:
             mid = self.cmd("Runtime.evaluate",
                            {"expression": expr, "returnByValue": True},
                            session=self.session)
-            m = self._wait(lambda m: m.get("id") == mid,
-                           min(2.0, max(0.05, deadline - time.time())))
+            try:
+                m = self._wait(lambda m: m.get("id") == mid,
+                               max(0.05, deadline - time.time()))
+            except RuntimeError as e:
+                if "超时" in str(e):
+                    raise RuntimeError("页面就绪超时")
+                raise
             if "error" in m:
                 raise RuntimeError("Runtime.evaluate 失败：%s" % (m.get("error") or ""))
             v = m.get("result", {}).get("result", {}).get("value")
@@ -1718,6 +1741,12 @@ class ChromeDriver:
         except Exception:
             pass
         self._errf = None
+        if self._var_dir:
+            try:
+                import dash_proc
+                dash_proc.clear_group_meta(self._var_dir, "chrome")
+            except Exception:
+                pass
 
 
 def chrome_loop(fb, driver, fetcher, W, H, var_dir=None):
@@ -1789,6 +1818,94 @@ def write_boot_state(var_dir, stage, pct=0, error=""):
     write_boot_state_file(var_dir, {"stage": stage, "pct": pct, "error": error})
 
 
+class _StopRequested(Exception):
+    pass
+
+
+_ACTIVE_DRIVER = None
+
+
+def _register_driver(driver):
+    global _ACTIVE_DRIVER
+    _ACTIVE_DRIVER = driver
+
+
+def _close_active_driver():
+    global _ACTIVE_DRIVER
+    d = _ACTIVE_DRIVER
+    _ACTIVE_DRIVER = None
+    if d is not None:
+        try:
+            d.close()
+        except Exception:
+            pass
+
+
+def _install_stop_handlers():
+    import atexit
+    atexit.register(_close_active_driver)
+
+    def _on_signal(signum, frame):
+        raise _StopRequested()
+    try:
+        signal.signal(signal.SIGTERM, _on_signal)
+        signal.signal(signal.SIGINT, _on_signal)
+    except (ValueError, OSError):
+        pass
+
+
+def _wait_for_chrome(var_dir, find_fn=None, ensure_fn=None, stall_secs=15.0,
+                     sleep_secs=2.0):
+    """等待渲染内核就绪；下载进度停滞超过 stall_secs 时兜底自行下载。
+
+    返回 (chrome_bin or None, error_msg or "")。
+    """
+    import platform
+    find_fn = find_fn or find_chrome
+    ensure_fn = ensure_fn or ensure_chrome
+    last_sig = None
+    last_change = time.monotonic()
+    while True:
+        chrome_bin = find_fn()
+        if chrome_bin:
+            return chrome_bin, ""
+        st = {}
+        try:
+            with open(os.path.join(var_dir, "boot_state.json"), "r",
+                      encoding="utf-8") as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            pass
+        sig = (st.get("stage"), st.get("pct"), st.get("error"))
+        now = time.monotonic()
+        if sig != last_sig:
+            last_sig = sig
+            last_change = now
+        elif now - last_change >= stall_secs:
+            # 状态长期不推进（如下载停在 37% 且主线程未在写进度）→ 自行下载
+            print("[fb] 渲染内核状态停滞（%r），自行下载…" % (st.get("stage"),),
+                  flush=True)
+            try:
+                got = ensure_fn(var_dir, progress=lambda s_, p:
+                                write_boot_state(var_dir, s_, p))
+            except Exception as e:
+                msg = "渲染内核下载失败：%s" % e
+                write_boot_state_file(var_dir, {
+                    "stage": "unsupported" if "架构" in str(e) else "error",
+                    "pct": 0, "error": str(e)[:100],
+                    "pid": os.getpid(), "ts": time.time(),
+                })
+                print("[fb] %s" % msg, flush=True)
+                return None, msg
+            if got:
+                return got, ""
+            last_change = time.monotonic()
+        if not chrome_supported_arch():
+            return None, ("当前 CPU 架构 %s 暂无匹配的 chrome-headless-shell 预编译包"
+                          % (platform.machine() or "unknown"))
+        time.sleep(sleep_secs)
+
+
 def main():
     ap = argparse.ArgumentParser(description="fnOS 状态监视 显示器渲染器")
     ap.add_argument("--fb", default="/dev/fb0")
@@ -1812,93 +1929,89 @@ def main():
 
     var_dir = os.environ.get("TRIM_PKGVAR", "/tmp")
     renderer_pid = os.getpid()
+    _install_stop_handlers()
     write_boot_state_file(var_dir, {
         "stage": "starting", "pct": 0, "error": "",
         "pid": renderer_pid, "ts": time.time(),
     })
-    if not chrome_supported_arch():
-        import platform
-        msg = "当前 CPU 架构 %s 暂无匹配的 chrome-headless-shell 预编译包" \
-            % (platform.machine() or "unknown")
+    # 启动前清理上次异常退出遗留的浏览器进程组
+    try:
+        import dash_proc
+        dash_proc.cleanup_group(var_dir, "chrome")
+    except Exception:
+        pass
+
+    # 先探测本机已安装的浏览器（不限制 CPU 架构）；只有自动下载才受架构限制。
+    chrome_bin, wait_err = _wait_for_chrome(var_dir)
+    if not chrome_bin:
         write_boot_state_file(var_dir, {
-            "stage": "error", "pct": 0, "error": msg,
+            "stage": "unsupported" if "架构" in wait_err else "error",
+            "pct": 0, "error": wait_err[:100],
             "pid": renderer_pid, "ts": time.time(),
         })
-        print("[fb] %s" % msg, flush=True)
+        print("[fb] %s" % wait_err, flush=True)
         return
 
-    # Chrome 在 → 立即 HTML 渲染；不在 → 等（下载进度由主程序线程写
-    # boot_state.json，设置页显示进度条）。若主程序没在下载（状态长时间
-    # 无进展），这里兜底自行下载。
-    attempts = 0
-    last_sig = None
-    while True:
-        chrome_bin = find_chrome()
-        if chrome_bin:
-            break
-        st = {}
-        try:
-            with open(os.path.join(var_dir, "boot_state.json"), "r",
-                      encoding="utf-8") as fh:
-                st = json.load(fh)
-        except (OSError, ValueError):
-            pass
-        sig = (st.get("stage"), st.get("pct"), st.get("error"))
-        active = st.get("stage") in ("probe", "download", "extract")
-        attempts = 0 if (active or sig != last_sig) else attempts + 1
-        last_sig = sig
-        if not active and attempts >= 5:
-            # 约 10 秒无进展：主程序下载线程未在跑 → 自行下载
-            print("[fb] 渲染内核未就绪（状态 %r），自行下载…" % st.get("stage"),
-                  flush=True)
-            try:
-                ensure_chrome(var_dir, progress=lambda s_, p:
-                              write_boot_state(var_dir, s_, p))
-            except Exception as e:
-                write_boot_state(var_dir, "error", 0, str(e)[:100])
-                print("[fb] 渲染内核下载失败：%r（修复网络后重启应用重试）" % e,
-                      flush=True)
-                return
-            attempts = 0
-            continue
-        time.sleep(2)
+    # 渲染页携带只读能力令牌（相册读取用，不授予管理能力）
+    token = ""
+    try:
+        with open(os.path.join(var_dir, "fb.token"), "r", encoding="ascii") as f:
+            token = f.read().strip()
+    except OSError:
+        pass
+    page_url = "%s/fb" % args.api
+    if token:
+        page_url += "?fb_token=%s" % token
 
     # HTML 渲染管线（失败自动重试：chrome 崩溃/启动失败 5 秒后再拉）
     log_path = os.path.join(var_dir, "chrome.log")
     driver = None
-    while True:
+    try:
+        while True:
+            try:
+                driver = ChromeDriver(chrome_bin, page_url, W, H, log_path)
+                _register_driver(driver)
+                driver.wait_ready(30)
+                write_boot_state_file(var_dir, {
+                    "stage": "ready", "pct": 100, "error": "",
+                    "pid": renderer_pid, "ts": time.time(),
+                })
+                print("[fb] HTML 渲染管线就绪：%s" % chrome_bin, flush=True)
+                chrome_loop(fb, driver, fetcher, W, H, var_dir=var_dir)
+            except _StopRequested:
+                raise
+            except Exception as e:
+                print("[fb] chrome 管线异常：%r" % e, flush=True)
+                try:
+                    if driver:
+                        driver.close()
+                except Exception:
+                    pass
+                driver = None
+                _register_driver(None)
+                write_boot_state_file(var_dir, {
+                    "stage": "error", "pct": 0, "error": str(e)[:100],
+                    "pid": renderer_pid, "ts": time.time(),
+                })
+                # 附带 chrome 自身 stderr 尾部（缺库/崩溃原因都在里面）
+                try:
+                    with open(log_path, "rb") as fh:
+                        tail = fh.read()[-600:].decode("utf-8", "replace")
+                    print("[fb] chrome.log 尾部：%s"
+                          % tail.replace("\n", " | ")[-600:], flush=True)
+                except OSError:
+                    pass
+                print("[fb] 5 秒后重试 chrome 渲染…", flush=True)
+                time.sleep(5)
+    except _StopRequested:
+        print("[fb] 收到停止信号，回收渲染子进程…", flush=True)
+    finally:
         try:
-            driver = ChromeDriver(chrome_bin, "%s/fb" % args.api, W, H,
-                                  log_path)
-            driver.wait_ready(30)
-            write_boot_state_file(var_dir, {
-                "stage": "ready", "pct": 100, "error": "",
-                "pid": renderer_pid, "ts": time.time(),
-            })
-            print("[fb] HTML 渲染管线就绪：%s" % chrome_bin, flush=True)
-            chrome_loop(fb, driver, fetcher, W, H, var_dir=var_dir)
-        except Exception as e:
-            print("[fb] chrome 管线异常：%r" % e, flush=True)
-            try:
-                if driver:
-                    driver.close()
-            except Exception:
-                pass
-            driver = None
-            write_boot_state_file(var_dir, {
-                "stage": "error", "pct": 0, "error": str(e)[:100],
-                "pid": renderer_pid, "ts": time.time(),
-            })
-            # 附带 chrome 自身 stderr 尾部（缺库/崩溃原因都在里面）
-            try:
-                with open(log_path, "rb") as fh:
-                    tail = fh.read()[-600:].decode("utf-8", "replace")
-                print("[fb] chrome.log 尾部：%s"
-                      % tail.replace("\n", " | ")[-600:], flush=True)
-            except OSError:
-                pass
-            print("[fb] 5 秒后重试 chrome 渲染…", flush=True)
-            time.sleep(5)
+            if driver:
+                driver.close()
+        except Exception:
+            pass
+        _register_driver(None)
 
 
 if __name__ == "__main__":

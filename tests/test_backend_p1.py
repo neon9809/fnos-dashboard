@@ -235,9 +235,23 @@ class HttpBoundaryTest(unittest.TestCase):
         h.server.peers = {id(h.request): (1234, os.geteuid(), os.getegid())}
         h.headers = {"X-Trim-Isadmin": "true"}
         self.assertFalse(h._via_gateway())
-        h.server.peers = {id(h.request): (1234, 0 if os.geteuid() != 0 else 65534,
-                                          os.getegid())}
-        self.assertTrue(h._via_gateway())
+        # 显式 UID 白名单：非白名单 UID 拒绝；无对端凭据默认拒绝；白名单内允许
+        old_uid = os.environ.get("TRIM_GATEWAY_UID")
+        os.environ["TRIM_GATEWAY_UID"] = "424242"
+        dash_http._GATEWAY_UIDS = None
+        try:
+            h.server.peers = {id(h.request): (1234, 65534, os.getegid())}
+            self.assertFalse(h._via_gateway())
+            h.server.peers = {id(h.request): (1234, 424242, os.getegid())}
+            self.assertTrue(h._via_gateway())
+            h.server.peers = {}
+            self.assertFalse(h._via_gateway())
+        finally:
+            if old_uid is None:
+                os.environ.pop("TRIM_GATEWAY_UID", None)
+            else:
+                os.environ["TRIM_GATEWAY_UID"] = old_uid
+            dash_http._GATEWAY_UIDS = None
 
     def test_login_non_ascii_password_no_typeerror(self):
         ok, err = self.cfg.update({"admin_password": "密码密码123"})
@@ -304,9 +318,11 @@ class HttpBoundaryTest(unittest.TestCase):
         os.makedirs(mdir)
         with open(os.path.join(mdir, "manifest.json"), "w") as f:
             json.dump({"id": "mod-a", "name": "mod-a", "version": "1.0.0"}, f)
-        with mock.patch.object(self.cfg, "update", return_value=(False, "disk full")):
+        with mock.patch.object(self.cfg, "remove_ext",
+                               return_value=(False, "disk full")):
             st, body = self._req("POST", "/api/ext/uninstall", {"id": "mod-a"})
         self.assertFalse(body.get("ok"))
+        self.assertTrue(os.path.isdir(mdir))   # 回滚：目录恢复
 
 
 class StatsSemanticsTest(unittest.TestCase):
@@ -418,13 +434,13 @@ class ModuleCacheAndRunnerTest(unittest.TestCase):
                     "def get_payload(c):\n"
                     "    return {'title': c.get('region', 'cn')}\n")
         calls = []
-        real_run = dash_modules.subprocess.run
+        real_popen = dash_modules.subprocess.Popen
 
-        def spy_run(cmd, *a, **kw):
+        def spy_popen(cmd, *a, **kw):
             calls.append(cmd)
-            return real_run(cmd, *a, **kw)
+            return real_popen(cmd, *a, **kw)
 
-        with mock.patch.object(dash_modules.subprocess, "run", side_effect=spy_run):
+        with mock.patch.object(dash_modules.subprocess, "Popen", side_effect=spy_popen):
             p1 = ext.payload("glm-plan", {"region": "cn"})
             p2 = ext.payload("glm-plan", {"region": "intl"})
             p3 = ext.payload("glm-plan", {"region": "intl"})

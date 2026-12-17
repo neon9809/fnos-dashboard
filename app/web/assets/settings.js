@@ -39,10 +39,64 @@ var QWEATHER_INDICES = [
   { id: "11", name: "防晒" }
 ];
 
-var state = null;   // 可编辑配置副本
+var state = null;   // 本地可编辑草稿
+var serverState = null;   // 最近一次服务器已保存的（脱敏）配置
 var stateLoaded = false;
 var previewTimer = null;
 var fbInfo = null;
+
+function deepCopy(o) { return JSON.parse(JSON.stringify(o)); }
+
+/* 单项/全量响应合并：服务端只保存状态，本地草稿仅在未被改动时同步 */
+function mergeServerState(r) {
+  if (!r || !r.config) return null;
+  serverState = deepCopy(r.config);
+  return serverState;
+}
+
+/* 单项开关响应合并：只更新该模组，不触碰其他模组/主题/强调色草稿 */
+function applyToggleResult(mid, on, conf, r) {
+  if (r && r.config) serverState = deepCopy(r.config);
+  if (!state) return;
+  if (!state.ext_modules) state.ext_modules = {};
+  var srvMod = (r && r.module) || ((r && r.config && r.config.ext_modules) || {})[mid];
+  var cur = state.ext_modules[mid] || { enabled: false, config: {} };
+  var next = deepCopy(cur);
+  next.enabled = on;
+  if (srvMod && srvMod.config &&
+      JSON.stringify(cur.config || {}) === JSON.stringify(conf || {})) {
+    next.config = deepCopy(srvMod.config);
+  } else if (!next.config) {
+    next.config = conf;
+  }
+  state.ext_modules[mid] = next;
+}
+
+/* 保存回包：仅当某字段自发送后未被再次编辑才用服务端值覆盖 */
+function mergeAfterSave(srv, sent) {
+  if (!state || !srv || !sent) return;
+  Object.keys(srv).forEach(function (k) {
+    if (k === "ext_modules") return;
+    if (JSON.stringify(state[k]) === JSON.stringify(sent[k])) {
+      state[k] = deepCopy(srv[k]);
+    }
+  });
+  if (!state.ext_modules) state.ext_modules = {};
+  var srvExt = srv.ext_modules || {};
+  var sentExt = sent.ext_modules || {};
+  Object.keys(srvExt).forEach(function (mid) {
+    if (JSON.stringify(state.ext_modules[mid]) === JSON.stringify(sentExt[mid])
+        || !(mid in state.ext_modules)) {
+      state.ext_modules[mid] = deepCopy(srvExt[mid]);
+    }
+  });
+  Object.keys(state.ext_modules).forEach(function (mid) {
+    if (!(mid in srvExt) && (mid in sentExt) &&
+        JSON.stringify(state.ext_modules[mid]) === JSON.stringify(sentExt[mid])) {
+      delete state.ext_modules[mid];
+    }
+  });
+}
 
 function api(method, url, body, raw) {
   var opts = { method: method };
@@ -237,10 +291,15 @@ function renderChromeBoot() {
     } else if (st === "ready" && d.renderer) {
       line = "渲染内核就绪，显示器运行中"
         + (d.frame_age != null ? "（最近出帧 " + Number(d.frame_age).toFixed(0) + "s 前）" : "");
+    } else if (st === "page-ready") {
+      line = "页面已加载，等待首帧写入…";
     } else if (st === "chrome-ready") {
       line = "渲染内核就绪 ✓";
     } else if (st === "idle") {
       line = "显示器未启用（不下载渲染内核）";
+    } else if (st === "unsupported") {
+      line = "不可用：" + (d.boot && d.boot.error ? esc(d.boot.error) : "无可用渲染内核")
+        + "（安装本机浏览器或更换受支持架构）";
     } else if (st === "chromeless") {
       line = "未找到可用的渲染内核";
     } else if (st === "download") {
@@ -330,13 +389,7 @@ function renderExtModules() {
         function doToggle(on) {
           api("POST", "api/ext/enable", { id: m.id, enabled: on, config: conf })
             .then(function (r) {
-              if (r.config) {
-                state.ext_modules = r.config.ext_modules || {};
-                state.theme = r.config.theme;
-                state.accent = r.config.accent;
-              } else {
-                state.ext_modules[m.id] = { enabled: on, config: conf };
-              }
+              applyToggleResult(m.id, on, conf, r);
               m.enabled = on;
               toast((on ? "已启用 " : "已停用 ") + m.id, true);
             }).catch(function (e) {
@@ -396,13 +449,10 @@ function renderExtModules() {
       del.addEventListener("click", function () {
         if (!confirm("卸载模组 " + m.id + "？")) return;
         api("POST", "api/ext/uninstall", { id: m.id }).then(function (r) {
-          // 以服务端状态替换本地配置，避免之后保存把已删 ID/旧配置重新提交
-          if (r.config) {
-            state.ext_modules = r.config.ext_modules || {};
-            delete state.ext_modules[m.id];
-          } else {
-            delete state.ext_modules[m.id];
-          }
+          // 只移除该模组条目并更新服务端快照；不覆盖其他未保存草稿
+          mergeServerState(r);
+          if (!state.ext_modules) state.ext_modules = {};
+          delete state.ext_modules[m.id];
           toast("已卸载 " + m.id, true);
           renderExtModules();
         }).catch(function (e) { toast("卸载失败：" + e.message, false); });
@@ -426,6 +476,23 @@ function installExt(bytes, filename) {
                bytes, true)
       .then(function (r) {
         var v = (r.manifest || {})._verify || {};
+        mergeServerState(r);
+        var srvCfg = r.config || {};
+        if (r.module && r.module.id) {
+          if (!state) state = deepCopy(srvCfg);
+          if (!state.ext_modules) state.ext_modules = {};
+          var mid = r.module.id;
+          var srvAll = (srvCfg.ext_modules || {})[mid] || r.module;
+          if (!(mid in state.ext_modules)) {
+            state.ext_modules[mid] = deepCopy(srvAll);
+          } else {
+            var conf = state.ext_modules[mid].config || {};
+            Object.keys(r.module.config || {}).forEach(function (k) {
+              if (!(k in conf)) conf[k] = r.module.config[k];
+            });
+            state.ext_modules[mid].config = conf;
+          }
+        }
         toast("安装成功（" + (VERIFY_BADGE[v.status] || ["", v.status || "未签名"])[1] + "）", true);
         renderExtModules();
       });
@@ -482,7 +549,7 @@ function save() {
   btn.disabled = true;
   st.className = "";
   st.textContent = "保存中…";
-  api("POST", "api/settings", {
+  var sent = deepCopy({
     theme: state.theme,
     accent: state.accent,
     refresh: state.refresh,
@@ -501,10 +568,12 @@ function save() {
     qweather_indices: state.qweather_indices,
     ext_modules: state.ext_modules,
     album_mode: state.album_mode || "filler"
-  }).then(function (r) {
-    // 以服务端脱敏后的配置为准，避免前端继续持有明文/过期模组状态
+  });
+  api("POST", "api/settings", sent).then(function (r) {
+    // 仅同步保存后未再被编辑的字段；期间继续编辑的内容保留为草稿
     if (r && r.config) {
-      state = JSON.parse(JSON.stringify(r.config));
+      mergeServerState(r);
+      mergeAfterSave(r.config, sent);
       document.getElementById("set-qkey").value = state.qweather_key ? QWEATHER_MASK : "";
       bindBuiltinMods();
       renderExtModules();
@@ -675,7 +744,8 @@ function bindUI() {
 function boot() {
   document.getElementById("btn-save").disabled = true;
   api("GET", "api/settings").then(function (data) {
-    state = JSON.parse(JSON.stringify(data.config));
+    serverState = deepCopy(data.config);
+    state = deepCopy(data.config);
     stateLoaded = true;
     document.getElementById("btn-save").disabled = false;
     renderThemes();
