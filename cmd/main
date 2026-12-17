@@ -30,37 +30,41 @@ if [ -z "$PY_BIN" ] && [ -x /var/apps/python312/target/bin/python3 ]; then
     PY_BIN="/var/apps/python312/target/bin/python3"
 fi
 
-# 进程归属核验：PID + /proc/<pid>/stat 启动时间 + argv 脚本真实路径
-# 用法: check_owned "<name>" "<script>"
-# 返回 0 表示本实例对应脚本确实在运行；过期/冒名 PID 文件会被清理。
+# 进程归属核验：PID + /proc/<pid>/stat 启动时间 + 脚本入口真实路径。
+# 缺失 PID 文件但元数据仍有效时恢复身份（不误判为未运行）。
 check_owned() {
     local name="$1" script="$2"
     [ -n "$PY_BIN" ] && [ -x "$PY_BIN" ] || return 1
     PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
         "$PY_BIN" - "$VAR_DIR" "$name" "$script" <<'PY' 2>/dev/null
-import os, sys
+import sys
 var_dir, name, script = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     import dash_proc
 except Exception:
     raise SystemExit(1)
-meta = dash_proc._read_meta(var_dir, name)
-pid = None
-for src in (os.path.join(var_dir, name + ".pid"),
-            (os.path.join(var_dir, name + ".pid"))):
-    try:
-        with open(src, "r", encoding="ascii") as f:
-            pid = int(f.read().strip())
-        break
-    except (OSError, ValueError):
-        pid = None
-if meta.get("script") != os.path.realpath(script):
-    meta = {}
-ok = pid is not None and dash_proc.proc_matches(pid, script, meta or None)
-if not ok:
-    dash_proc.clear_proc_meta(var_dir, name)
+pid = dash_proc.recover_identity(var_dir, name, script)
+raise SystemExit(0 if pid else 1)
+PY
+}
+
+# 通过 TCP /api/status 认领已在本实例脚本上运行的后端（即使 PID/meta 丢失）。
+adopt_running_backend() {
+    local body pid
+    body=$(curl -sf --max-time 1 "http://127.0.0.1:${PORT}/api/status" 2>/dev/null) || return 1
+    pid=$(printf '%s' "$body" | "$PY_BIN" -c 'import json,sys
+try: print(int(json.load(sys.stdin).get("pid") or 0))
+except Exception: print(0)' 2>/dev/null)
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] || return 1
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        "$PY_BIN" - "$VAR_DIR" "app" "$pid" "$APP_BIN" <<'PY' 2>/dev/null || return 1
+import sys
+import dash_proc
+var_dir, name, pid, script = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+if not dash_proc.proc_matches(pid, script, None):
     raise SystemExit(1)
-raise SystemExit(0)
+if not dash_proc.write_proc_meta(var_dir, name, pid, script):
+    raise SystemExit(1)
 PY
 }
 
@@ -85,6 +89,9 @@ start_backend() {
     if check_owned "app" "$APP_BIN"; then
         return 0
     fi
+    if adopt_running_backend; then
+        return 0
+    fi
     if [ -z "$PY_BIN" ] || [ ! -x "$PY_BIN" ]; then
         echo "未找到 python3，无法启动状态监视服务！" > "${TRIM_TEMP_LOGFILE}"
         return 1
@@ -94,7 +101,6 @@ start_backend() {
         return 1
     fi
     mkdir -p "$VAR_DIR" "$ETC_DIR"
-    rm -f "${APP_DIR}/app.sock"
     nohup "$PY_BIN" "$APP_BIN" \
         --host 0.0.0.0 \
         --port "$PORT" \
@@ -125,7 +131,7 @@ PY
         fi
         sleep 0.5
     done
-    # 启动失败：回收本次派生的子进程，不遗留孤儿
+    # 启动失败：回收本次派生的子进程，不遗留孤儿；不动已有服务的 socket
     if kill -0 "$child" 2>/dev/null; then
         kill -TERM "$child" 2>/dev/null || true
         for _ in $(seq 1 10); do
@@ -134,7 +140,12 @@ PY
         done
         kill -KILL "$child" 2>/dev/null || true
     fi
-    rm -f "$PID_FILE" "${VAR_DIR}/app.meta.json"
+    PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
+        "$PY_BIN" - "$VAR_DIR" "app" "$child" >/dev/null 2>&1 <<'PY' || true
+import sys
+import dash_proc
+dash_proc.clear_proc_meta(sys.argv[1], sys.argv[2], expected_pid=int(sys.argv[3]))
+PY
     echo "状态监视服务启动失败，请查看日志：${LOG_FILE}" > "${TRIM_TEMP_LOGFILE}"
     tail -n 5 "$LOG_FILE" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
     return 1
@@ -159,6 +170,7 @@ import os, subprocess, sys
 import dash_proc
 var_dir, fb_bin, port = sys.argv[1], sys.argv[2], sys.argv[3]
 with dash_proc.instance_lock(var_dir, "fb"):
+    dash_proc.cleanup_group(var_dir, "chrome")
     if dash_proc.owned_pids(var_dir, "fb", fb_bin):
         raise SystemExit(0)
     log = open(os.path.join(var_dir, "fb.log"), "ab")
@@ -190,6 +202,8 @@ with dash_proc.instance_lock(var_dir, name):
     if pids:
         dash_proc.terminate_pids(pids, timeout=5.0)
     dash_proc.clear_proc_meta(var_dir, name)
+    if name == "fb":
+        dash_proc.cleanup_group(var_dir, "chrome")
 PY
     return 0
 }

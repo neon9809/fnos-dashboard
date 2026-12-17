@@ -6,6 +6,7 @@
 body[data-theme] 变量（fb_render 与前端 THEMES[].bg 均以 --bg1 锚定）。
 """
 
+import copy
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import shutil
 import sys
 import threading
 
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 MASK = "••••••••"
 THEMES = ("midnight", "graphite", "emerald", "solar", "sakura", "light")
 CARD_KEYS = ("cpu", "memory", "disk", "diskio", "network", "temperature", "info")
@@ -59,13 +60,32 @@ DEFAULT_CONFIG = {
 }
 
 
+def to_bool(v):
+    """严格布尔转换：字符串 "false"/"0"/"no"/"off" 不得被当作真。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on", "y", "t")
+    return False
+
+
 def public_config(cfg):
-    """生成公开显示配置（严格白名单，不含任何凭据或扩展模组配置）。"""
-    data = dict(cfg or {})
-    out = {k: json.loads(json.dumps(data[k])) for k in PUBLIC_CFG_KEYS if k in data}
-    for k in ("cards", "modules"):
-        if isinstance(out.get(k), dict):
-            out[k] = {kk: bool(vv) for kk, vv in out[k].items()}
+    """生成公开显示配置（严格白名单，不含任何凭据或扩展模组配置）。
+
+    直接构造新 dict（不做 JSON 往返），嵌套 dict 仅复制白名单内已知键。
+    """
+    data = cfg if isinstance(cfg, dict) else {}
+    out = {}
+    for k in PUBLIC_CFG_KEYS:
+        if k not in data:
+            continue
+        v = data[k]
+        if k in ("cards", "modules") and isinstance(v, dict):
+            out[k] = {str(kk): to_bool(vv) for kk, vv in v.items()}
+        else:
+            out[k] = v
     return out
 
 
@@ -124,7 +144,7 @@ def _clean_ext_map(ext):
         mc = mc if isinstance(mc, dict) else {}
         mconf = mc.get("config") if isinstance(mc.get("config"), dict) else {}
         clean[mid] = {
-            "enabled": bool(mc.get("enabled")),
+            "enabled": to_bool(mc.get("enabled")),
             "config": {str(k)[:64]: _clip_conf_val(v)
                        for k, v in list(mconf.items())[:32]},
         }
@@ -140,41 +160,81 @@ class Config:
         self.ext_root = os.path.join(var_dir, "modules")
         self._lock = threading.RLock()
         self._version = 0
-        self._data = self._load()
+        self._load_error = ""
+        self._public_cache = (None, None)
+        self._data = self._sanitize({})
+        loaded = self._load()
+        if loaded is not None:
+            self._data = loaded
 
-    def _read_file(self, path):
+    @staticmethod
+    def _read_file_ex(path):
+        """返回 (status, data)，status ∈ ok / missing / error。"""
         try:
             with open(path, "r", encoding="utf-8") as f:
-                patch = json.load(f)
-            return patch if isinstance(patch, dict) else None
-        except (OSError, ValueError):
-            return None
+                raw = f.read()
+        except FileNotFoundError:
+            return "missing", None
+        except OSError:
+            return "error", None
+        try:
+            patch = json.loads(raw)
+        except ValueError:
+            return "error", None
+        if not isinstance(patch, dict):
+            return "error", None
+        return "ok", patch
 
     def _load(self):
-        """单一事实来源：etc/config.json 存在时不再被 var/config.json 覆盖。
+        """从 etc/config.json 读取配置。
 
-        仅当 etc/config.json 尚不存在（旧版本升级/首次启动）时，读取
-        var/config.json 并尽快落盘到 etc/config.json，避免“保存写 etc、
-        重载读 var”的读写不对称。
+        - 文件明确不存在且处于旧版迁移布局（etc 路径可写）时，才读取
+          var/config.json 并落盘到 etc；
+        - 文件存在但解析失败时保留文件与最近有效配置，返回 None 供调用方
+          保留现状并报告错误，绝不把旧 var 配置写回覆盖。
         """
-        patch = self._read_file(self.path)
-        if patch is None:
-            var_cfg = os.path.normpath(os.path.join(self.var_dir, "config.json"))
-            if os.path.normpath(self.path) != var_cfg:
-                legacy = self._read_file(var_cfg)
-                if legacy is not None:
-                    patch = legacy
-                    if os.path.dirname(self.path) == os.path.dirname(self.etc_path):
-                        self._write_disk(self._sanitize(legacy))
-        data = self._sanitize(patch or {})
-        return data
+        status, patch = self._read_file_ex(self.path)
+        if status == "ok":
+            self._load_error = ""
+            return self._sanitize(patch)
+        if status == "error":
+            self._load_error = "配置文件解析失败，已保留最近有效配置：%s" % self.path
+            return None
+        # status == "missing"
+        var_cfg = os.path.normpath(os.path.join(self.var_dir, "config.json"))
+        if os.path.normpath(self.path) != var_cfg and \
+                os.path.dirname(self.path) == os.path.dirname(self.etc_path) and \
+                not os.path.exists(self.path):
+            vstatus, legacy = self._read_file_ex(var_cfg)
+            if vstatus == "ok":
+                data = self._sanitize(legacy)
+                try:
+                    self._write_disk(data)
+                    self._load_error = ""
+                except OSError as e:
+                    self._load_error = "迁移旧配置写盘失败：%s" % e
+                return data
+        self._load_error = ""
+        return self._sanitize({})
+
+    @property
+    def load_error(self):
+        with self._lock:
+            return self._load_error
+
+    @property
+    def load_status(self):
+        with self._lock:
+            return "error" if self._load_error else "ok"
 
     def _write_disk(self, data):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        tmp = "%s.%d.tmp" % (self.path, os.getpid())
+        tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.path)
         except OSError:
             try:
@@ -196,12 +256,12 @@ class Config:
         if isinstance(cards, dict):
             for k in CARD_KEYS:
                 if k in cards:
-                    out["cards"][k] = bool(cards[k])
+                    out["cards"][k] = to_bool(cards[k])
         mods = data.get("modules")
         if isinstance(mods, dict):
             for k in MODULE_KEYS:
                 if k in mods:
-                    out["modules"][k] = bool(mods[k])
+                    out["modules"][k] = to_bool(mods[k])
         out["ext_modules"] = _clean_ext_map(data.get("ext_modules"))
 
         if out.get("theme") not in THEMES:
@@ -216,7 +276,7 @@ class Config:
             out["refresh"] = 2
         if out.get("temp_unit") not in ("C", "F"):
             out["temp_unit"] = "C"
-        out["fb_enabled"] = bool(out.get("fb_enabled"))
+        out["fb_enabled"] = to_bool(out.get("fb_enabled"))
         try:
             rotate = int(out.get("fb_rotate", 0))
         except (TypeError, ValueError):
@@ -253,7 +313,17 @@ class Config:
 
     def get(self):
         with self._lock:
-            return json.loads(json.dumps(self._data))
+            return copy.deepcopy(self._data)
+
+    def public(self):
+        """缓存版公开配置：按配置版本缓存，避免每次请求反复构造 JSON。"""
+        with self._lock:
+            ver, cached = self._public_cache
+            if ver == self._version and cached is not None:
+                return cached
+            cached = public_config(self._data)
+            self._public_cache = (self._version, cached)
+            return cached
 
     @property
     def version(self):
@@ -261,13 +331,15 @@ class Config:
             return self._version
 
     def reload(self):
-        """从磁盘重新加载配置（配置向导/手动覆盖等旁路通道写入后同步内存态）。
-        读盘与提交在同一把锁内完成，避免覆盖看门狗读取期间刚保存的设置。
-        返回 (prev, cur) 供调用方判断 fb 进程级配置是否变化。"""
+        """从磁盘重新加载配置（配置向导/手动覆盖后同步内存态）。
+
+        读盘与提交在同一把锁内完成；坏配置不覆盖最近有效配置。
+        返回 (prev, cur) 供调用方判断 fb 进程级配置是否变化。
+        """
         with self._lock:
             prev = self._data
             data = self._load()
-            if data != prev:
+            if data is not None and data != prev:
                 self._data = data
                 self._version += 1
             return prev, self._data
@@ -284,17 +356,42 @@ class Config:
         with self._lock:
             if not self._is_installed(mid, installed_ids):
                 return False, "模组未安装"
-            data = json.loads(json.dumps(self._data))
+            data = copy.deepcopy(self._data)
             ext = data.setdefault("ext_modules", {})
             mc = ext.get(mid) or {"enabled": False, "config": {}}
-            mc["enabled"] = bool(enabled)
+            mc["enabled"] = to_bool(enabled)
             if isinstance(config, dict):
                 merged = dict(mc.get("config") or {})
                 for k, v in list(config.items())[:32]:
-                    if v == MASK and k in merged:
-                        continue
+                    if v == MASK:
+                        continue     # 掩码绝不写入/覆盖真值
                     merged[str(k)[:64]] = _clip_conf_val(v)
                 mc["config"] = merged
+            ext[mid] = mc
+            data = self._sanitize(data)
+            try:
+                self._write_disk(data)
+            except OSError as e:
+                return False, "配置写入失败：%s" % e
+            self._data = data
+            self._version += 1
+            return True, ""
+
+    def add_ext_defaults(self, mid, defaults, installed_ids=None):
+        """新装模组时在锁内补齐默认配置（已存在字段不覆盖）。"""
+        if not isinstance(mid, str) or not _ID_RE.fullmatch(mid):
+            return False, "非法模组 ID"
+        with self._lock:
+            if not self._is_installed(mid, installed_ids):
+                return False, "模组未安装"
+            data = copy.deepcopy(self._data)
+            ext = data.setdefault("ext_modules", {})
+            mc = ext.get(mid) or {"enabled": False, "config": {}}
+            conf = dict(mc.get("config") or {})
+            for k, v in (defaults or {}).items():
+                if k not in conf:
+                    conf[str(k)[:64]] = _clip_conf_val(v)
+            mc["config"] = conf
             ext[mid] = mc
             data = self._sanitize(data)
             try:
@@ -310,7 +407,7 @@ class Config:
         with self._lock:
             if mid not in (self._data.get("ext_modules") or {}):
                 return True, ""
-            data = json.loads(json.dumps(self._data))
+            data = copy.deepcopy(self._data)
             data["ext_modules"].pop(mid, None)
             try:
                 self._write_disk(data)
@@ -335,7 +432,7 @@ class Config:
                 return False, "强调色格式无效，应为 #RRGGBB 或空"
             clean["accent"] = a.lower()
         if "fb_enabled" in patch:
-            clean["fb_enabled"] = bool(patch["fb_enabled"])
+            clean["fb_enabled"] = to_bool(patch["fb_enabled"])
         if "fb_rotate" in patch:
             try:
                 rotate = int(patch["fb_rotate"])
@@ -351,19 +448,23 @@ class Config:
             clean_ext = _clean_ext_map(ext)
             with self._lock:
                 old_ext = self._data.get("ext_modules") or {}
-            merged_ext = {}
-            for mid, mc in clean_ext.items():
-                # 安装状态由服务端文件系统决定，拒绝客户端复活已卸载模组
-                if not self._is_installed(mid, installed_ids):
-                    continue
-                old_conf = (old_ext.get(mid) or {}).get("config") or {}
-                conf = dict(old_conf)
-                for k, v in mc["config"].items():
-                    if v == MASK and k in old_conf:
+                merged_ext = {}
+                for mid, mc in old_ext.items():
+                    if self._is_installed(mid, installed_ids):
+                        merged_ext[mid] = copy.deepcopy(mc)
+                for mid, mc in clean_ext.items():
+                    # 安装状态由服务端文件系统决定，拒绝客户端复活已卸载模组
+                    if not self._is_installed(mid, installed_ids):
                         continue
-                    conf[k] = v
-                merged_ext[mid] = {"enabled": mc["enabled"], "config": conf}
-            clean["ext_modules"] = merged_ext
+                    old_conf = (merged_ext.get(mid) or {}).get("config") or {}
+                    conf = dict(old_conf)
+                    for k, v in mc["config"].items():
+                        if v == MASK:
+                            continue
+                        conf[k] = v
+                    merged_ext[mid] = {"enabled": to_bool(mc["enabled"]),
+                                       "config": conf}
+                clean["ext_modules"] = merged_ext
         if "rotate_seconds" in patch:
             try:
                 clean["rotate_seconds"] = min(300, max(5, int(patch["rotate_seconds"])))
@@ -378,7 +479,7 @@ class Config:
             mods = patch["modules"]
             if not isinstance(mods, dict):
                 return False, "模组配置无效"
-            clean["modules"] = {k: bool(mods[k]) for k in MODULE_KEYS if k in mods}
+            clean["modules"] = {k: to_bool(mods[k]) for k in MODULE_KEYS if k in mods}
         if "weather_city" in patch:
             city = str(patch["weather_city"] or "").strip()
             if len(city) > 40:
@@ -428,10 +529,10 @@ class Config:
             cards = patch["cards"]
             if not isinstance(cards, dict):
                 return False, "卡片配置无效"
-            clean["cards"] = {k: bool(cards[k]) for k in CARD_KEYS if k in cards}
+            clean["cards"] = {k: to_bool(cards[k]) for k in CARD_KEYS if k in cards}
 
         with self._lock:
-            data = json.loads(json.dumps(self._data))
+            data = copy.deepcopy(self._data)
             for k, v in clean.items():
                 if k in ("cards", "modules") and isinstance(v, dict):
                     merged = dict(data.get(k) or {})

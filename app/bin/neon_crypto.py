@@ -189,7 +189,7 @@ def verify_package(entries, sig_obj, trusted_keys):
     返回 (status, info)：status ∈ verified / untrusted / unsigned / invalid。
     """
     if not isinstance(sig_obj, dict):
-        return "unsigned", {}
+        return "invalid", {"reason": "signature.json 应为对象"}
     if sig_obj.get("alg") != "ed25519":
         return "invalid", {"reason": "不支持的签名算法 %r" % sig_obj.get("alg")}
     digest = payload_digest(entries)
