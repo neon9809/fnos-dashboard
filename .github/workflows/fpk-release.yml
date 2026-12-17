@@ -144,6 +144,7 @@ jobs:
           FPK_SIGNING_CERT: ${{ secrets.FPK_SIGNING_CERT }}
         run: |
           set -e
+          export PATH="/tmp:$PATH"
           VER="$(grep -E '^version=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')"
           KEY_FILE=""; CRT_FILE=""
           SIGN_FLAGS=""
