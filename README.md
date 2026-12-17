@@ -10,11 +10,12 @@
 ## 功能一览
 
 ### 显示器直出（/dev/fb0）
-- **渲染管线**：显示器页面是内置 HTML（`app/web/fb.html`），由无头 Chrome（chrome-headless-shell）
-  渲染并截图，直接写入帧缓冲（BGRA）。排版交给浏览器，Python 不再手工对位。
-- **渲染内核**：首次启动自动下载 chrome-headless-shell（约 120MB，npmmirror 国内源）到
-  `var/chrome/`；设置页「渲染内核」卡与显示器加载画面实时显示下载/解压/就绪/失败状态；
-  渲染进程有看门狗，挂掉自动拉起。
+- **渲染管线**：显示器页面是内置 HTML（`app/web/fb.html`），由内置无头渲染内核 **Obscura**（Rust+V8，
+  兼容 CDP，Apache-2.0）渲染并截图，直接写入帧缓冲（BGRA）。排版交给浏览器引擎，Python 不手工对位。
+- **渲染内核**：Obscura v0.2.9 随安装包按架构内置（x86_64 / arm64 分别出包，各约 70MB），
+  首次启用自动校验 SHA256 并解包到 `var/obscura/`（约 220MB），**全程离线、无需联网下载**；
+  启动时自动加载随包中文字体（`app/fonts/NotoSansSC-Regular.otf`）与系统字体目录；
+  设置页「渲染内核」卡实时显示解包/就绪/失败状态；渲染进程有看门狗，挂掉自动拉起。
 - **自适应两档**：按屏幕宽高比自动切换——标准档（ar ≥ 1.4，宽屏）与紧凑档（ar < 1.4，如 800×600）。
 - **页面轮换**：系统页 → 日历 + 天气 → 用量模组半宽拼卡（每页 2 张）→ 相册页；轮换间隔可配。
 - **系统页**：CPU（最忙 4 核柱状图：柱顶核温、柱下核号 + 频率，另附全核最高/最低/中位/平均与负载）、
@@ -84,9 +85,11 @@
 ## GPU-less 渲染细节（显示器）
 
 - 帧缓冲信息来自 `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel,stride}`
-- Chrome 经 DevTools WebSocket 驱动（`--remote-debugging-port=0`，全平台一致），页面由 `/fb` 提供
-- 渲染进程 `/api/fb/boot` 状态机：`pending → download → extract → probe → chrome-ready → ready / error`
+- Obscura `serve` 通过浏览器级 CDP WebSocket 驱动（`--ready-file` 输出地址），页面由 `/fb` 提供
+- 渲染进程 `/api/fb/boot` 状态机：`pending → probe → extract → browser-ready → page-ready → ready / error`
 - 后端每 2 秒轮询配置（配置向导 / 手动覆盖也能生效），15 秒看门狗检查 `fb_render.py` 存活
+- 安装包按架构拆分：`x86_64` 包（`platform=x86`）与 `arm64` 包（`platform=arm`）各自内置对应内核，
+  不要把两种架构塞进同一个 `platform=all` 包（fnOS 官方规范要求）
 
 ## 目录结构
 
@@ -94,17 +97,18 @@
 fnos-dashboard/
 ├── app/                    # 打包后 → target（TRIM_APPDEST）
 │   ├── bin/
-│   │   ├── dashboard.py    # 后端入口：装配 + HTTP 服务 + 后台线程（chrome ensure / 看门狗）
+│   │   ├── dashboard.py    # 后端入口：装配 + HTTP 服务 + 后台线程（内核解包 / 看门狗）
 │   │   ├── dash_config.py  # 配置读写、白名单校验、python_exe()
 │   │   ├── dash_stats.py   # /proc 系统状态采集
 │   │   ├── dash_modules.py # 日历/天气 + .neon-dash 扩展模组（子进程隔离、预装）
 │   │   ├── dash_http.py    # HTTP API、鉴权、静态页、相册
-│   │   ├── fb_render.py    # 显示器渲染器（chrome-headless 截图 → /dev/fb0）
+│   │   ├── fb_render.py    # 显示器渲染器（内置 Obscura 截图 → /dev/fb0）
 │   │   ├── neon_crypto.py  # .neon-dash 签名验证（纯标准库 ed25519）
 │   │   ├── neon_mod_runner.py  # 模组子进程执行器
 │   │   └── *.neon-dash     # 官方预装模组（构建产物）
 │   ├── web/                # Web 面板 + 设置页 + fb.html（显示器页面）
-│   ├── fonts/              # NotoSansSC-Regular.otf（OFL）
+│   ├── fonts/              # NotoSansSC-Regular.otf（OFL，随包中文字体）
+│   ├── obscura/            # Obscura 归档（构建时注入）+ LICENSE + build.json（架构/摘要）
 │   └── ui/                 # 桌面入口配置（仅「状态监视设置」，管理员）
 ├── neon-dash/              # 模组开发者套件（ndash.py / MODULE_SPEC.md / preview.py / example/）
 ├── cmd/                    # FPK 生命周期脚本（main / install / upgrade / uninstall / config）
@@ -112,8 +116,9 @@ fnos-dashboard/
 ├── wizard/                 # 安装 / 配置 / 卸载向导
 ├── docs/打包上架指南.md     # 给打包同事的交接文档（证书、fnpack、上架）
 ├── tools/                  # 图标生成、打包转发脚本
-├── manifest                # neon-dashboard, platform=all, service_port=${wizard_port}
-└── build.sh                # 构建入口
+├── manifest                # neon-dashboard, version/服务端口；构建时按架构改写 platform=x86|arm
+├── obscura.lock.json       # 内置 Obscura 版本/资产/SHA256 锁定清单
+└── build.sh                # 构建入口（--arch x86|arm 分别出包）
 ```
 
 ## 构建与打包
@@ -125,8 +130,14 @@ fnos-dashboard/
 fnpack cert import -key ./developer.key -crt ./developer.crt
 # 官方模组签名私钥（可选；不设则官方 .neon-dash 为「未签名」）
 export NDASH_KEY=/path/to/neon-dash.secret
-./build.sh        # 图标 → 官方模组重打(签名) → 赋权 → fnpack build 签名 .fpk
+bash build.sh --arch x86   # 生成 dist/neon-dashboard_<ver>_x86_64.fpk（内置 linux x86_64 Obscura 内核）
+bash build.sh --arch arm   # 生成 dist/neon-dashboard_<ver>_arm64.fpk（内置 linux arm64 Obscura 内核）
+# 两个包各自独立签名/上架；本地未签名调试可加 --nosign
+bash build.sh --prepare    # 只准备图标/模组/权限，不下载内核、不生成包
 ```
+
+`build.sh --arch` 会按 `obscura.lock.json` 下载并校验对应架构的 Obscura 归档（缓存于 `.build-cache/obscura/`），
+写入 `app/obscura/build.json` 并把该包 `manifest` 的 `platform` 设为 `x86` 或 `arm`（fnOS 规范：含原生二进制不共用 `all`）。
 
 CI（`.github/workflows/fpk-release.yml`）：推 `vX.Y.Z` 标签（须与 `manifest` 版本一致）或手动触发；
 Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签名包）、`NDASH_SIGNING_KEY`（可选）。
@@ -178,6 +189,6 @@ Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签�
 ## 已在真实 fnOS 上验证（1.2.1202 / Debian 12 / x86_64）
 
 - 80 线程双路 Xeon、3 卷、8 温度传感器、真实网卡速率；800×600 显示器（紧凑档）与宽屏（标准档）均实测
-- HTML 渲染管线（chrome-headless + DevTools WebSocket → /dev/fb0）全链路
+- HTML 渲染管线（chrome-headless + DevTools WebSocket → /dev/fb0）全链路（0.2.x 历史记录；0.3.0 起渲染内核改为内置 Obscura）
 - 4 个官方模组半宽拼卡、日历 + 天气、相册、主题/强调色实时同步
 - 统一网关管理员入口、公开接口脱敏、管理接口 403、卸载「清除数据」、安装/配置/卸载向导

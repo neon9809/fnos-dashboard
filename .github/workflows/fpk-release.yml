@@ -54,9 +54,15 @@ jobs:
           fi
           echo "APP_VERSION 校验通过: $CODE_VER"
 
+      - name: 缓存 Obscura 渲染内核归档
+        uses: actions/cache@v4
+        with:
+          path: .build-cache/obscura
+          key: obscura-${{ hashFiles('obscura.lock.json') }}
+
       - name: 语法检查
         run: |
-          python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_proc.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py tools/pack_fpk.py neon-dash/ndash.py neon-dash/preview.py
+          python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_proc.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py tools/pack_fpk.py tools/prepare_fpk.py neon-dash/ndash.py neon-dash/preview.py
           node --check app/web/assets/app.js
           node --check app/web/assets/settings.js
           for f in cmd/* build.sh; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
@@ -131,7 +137,7 @@ jobs:
           chmod +x /tmp/fnpack
           /tmp/fnpack --help | head -3
 
-      - name: 构建 .fpk（fnpack，可选签名）
+      - name: 构建双架构 .fpk（fnpack，可选签名）
         id: build
         env:
           FPK_SIGNING_KEY: ${{ secrets.FPK_SIGNING_KEY }}
@@ -139,83 +145,93 @@ jobs:
         run: |
           set -e
           VER="$(grep -E '^version=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')"
+          KEY_FILE=""; CRT_FILE=""
+          SIGN_FLAGS=""
           if [ -n "$FPK_SIGNING_KEY" ] && [ -n "$FPK_SIGNING_CERT" ]; then
             KEY_FILE="$(mktemp)"; CRT_FILE="$(mktemp)"
+            chmod 600 "$KEY_FILE" "$CRT_FILE"
             printf '%s' "$FPK_SIGNING_KEY" > "$KEY_FILE"
             printf '%s' "$FPK_SIGNING_CERT" > "$CRT_FILE"
-            /tmp/fnpack build --key "$KEY_FILE" --cert "$CRT_FILE"
-            rm -f "$KEY_FILE" "$CRT_FILE"
+            export FPK_KEY="$KEY_FILE" FPK_CERT="$CRT_FILE"
           else
-            echo "::warning::未配置 secrets.FPK_SIGNING_KEY / FPK_SIGNING_CERT，产出未签名包（不可提交上架，仅本地调试）"
-            /tmp/fnpack build --nosign
+            echo "::warning::未配置 secrets.FPK_SIGNING_KEY / FPK_SIGNING_CERT，产出未签名包（仅本地调试；可自行分别签名）"
+            SIGN_FLAGS="--nosign"
           fi
-          FPK_RAW="$(find . -name '*.fpk' -not -path './.git/*' | head -1)"
-          if [ -z "$FPK_RAW" ]; then
-            echo "::error::fnpack 未产出 .fpk"
-            exit 1
-          fi
-          mkdir -p dist
-          cp "$FPK_RAW" "dist/${APPNAME}_${VER}.fpk"
-          echo "fpk=dist/${APPNAME}_${VER}.fpk" >> "$GITHUB_OUTPUT"
+          for a in x86 arm; do
+            bash build.sh --arch "$a" $SIGN_FLAGS
+          done
+          rm -f "$KEY_FILE" "$CRT_FILE"
+          ls -lh dist/*.fpk
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: 校验 .fpk 结构与完整性
+      - name: 校验两个 .fpk 结构与完整性
         run: |
           python3 - <<'PY'
-          import hashlib, io, tarfile
+          import hashlib, io, json, os, re, tarfile
 
-          fpk = "${{ steps.build.outputs.fpk }}"
-          t = tarfile.open(fpk)
-          names = t.getnames()
-          for must in ("manifest", "ICON.PNG", "ICON_256.PNG",
-                       "cmd/main", "wizard/install", "wizard/config",
-                       "config/privilege", "config/resource"):
-              assert must in names, "缺少成员: %s" % must
-
-          mf = t.extractfile("manifest").read().decode()
-          app_data = t.extractfile("app.tgz").read()
-          assert app_data[:2] == b"\x1f\x8b", "app.tgz 必须是 gzip 压缩流"
-
-          # 兼容两代格式：自研 pack_fpk 在 manifest 内写 checksum 行；
-          # fnpack build 用 META-INF/（signature.json / checksums.json / developer.crt）
-          chk = [l for l in mf.splitlines() if l.strip().startswith("checksum")]
-          if chk:
-              expected = chk[0].split("=", 1)[1].strip()
-              actual = hashlib.md5(app_data).hexdigest()
-              assert expected == actual, "checksum 不一致: %s vs %s" % (expected, actual)
-          has_meta = any(n.startswith("META-INF/") for n in names)
-          assert has_meta or chk, "既无 META-INF 签名结构也无 checksum 行，包完整性无法验证"
-          if has_meta:
-              print("签名结构：META-INF 存在（%s）" % ", ".join(
-                  n for n in names if n.startswith("META-INF/")))
-
-          inner = tarfile.open(fileobj=io.BytesIO(app_data), mode="r:gz")
-          inner_names = inner.getnames()
-          # app.tgz 条目相对 app 根目录，不带 app/ 前缀
-          for must in ("bin/dashboard.py", "bin/fb_render.py",
-                       "bin/dash_config.py", "bin/dash_proc.py",
-                       "bin/dash_stats.py", "bin/dash_modules.py",
-                       "bin/dash_http.py",
-                       "bin/neon_crypto.py", "bin/neon_mod_runner.py",
-                       "web/index.html", "web/settings.html", "web/fb.html",
-                       "web/assets/app.js", "web/assets/settings.js",
-                       "web/assets/style.css", "web/assets/settings.css",
-                       "ui/config",
-                       "bin/volc-plan.neon-dash", "bin/glm-plan.neon-dash",
-                       "bin/minimax-plan.neon-dash", "bin/kimi-plan.neon-dash",
-                       "config/privilege"):
-              assert must in inner_names, "app.tgz 缺少: %s" % must
-          assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo"))
-                         for n in inner_names), "app.tgz 夹带字节码缓存"
-          for name in ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan"):
-              import zipfile
-              with zipfile.ZipFile(io.BytesIO(inner.extractfile(
-                      "bin/%s.neon-dash" % name).read())) as mz:
-                  assert "manifest.json" in mz.namelist(), name
-                  assert not any("__pycache__" in m or m.endswith((".pyc", ".pyo"))
-                                 for m in mz.namelist()), \
-                      "%s.neon-dash 夹带字节码缓存" % name
-          print("FPK 校验通过：%d 个外层成员，app.tgz %d 个文件" % (len(names), len(inner_names)))
+          ver = "${{ steps.build.outputs.ver }}"
+          with open("obscura.lock.json", encoding="utf-8") as f:
+              lock = json.load(f)
+          # 自研 pack_fpk 兼容 checksum 行；fnpack 使用 META-INF/
+          appname = "neon-dashboard"
+          for label, arch in (("x86_64", "x86_64"), ("arm64", "aarch64")):
+              fpk = "dist/%s_%s_%s.fpk" % (appname, ver, label)
+              assert os.path.isfile(fpk), "缺少产物: " + fpk
+              t = tarfile.open(fpk)
+              names = t.getnames()
+              for must in ("manifest", "ICON.PNG", "ICON_256.PNG",
+                           "cmd/main", "wizard/install", "wizard/config",
+                           "config/privilege", "config/resource"):
+                  assert must in names, "%s 缺少成员: %s" % (fpk, must)
+              mf = t.extractfile("manifest").read().decode()
+              assert re.search(r"(?m)^version\s*=\s*%s\b" % re.escape(ver), mf), mf[:200]
+              want_platform = "x86" if arch == "x86_64" else "arm"
+              assert re.search(r"(?m)^platform\s*=\s*%s\b" % want_platform, mf), \
+                  "%s platform 应为 %s" % (fpk, want_platform)
+              app_data = t.extractfile("app.tgz").read()
+              assert app_data[:2] == b"\x1f\x8b", "app.tgz 必须是 gzip 压缩流"
+              chk = [l for l in mf.splitlines() if l.strip().startswith("checksum")]
+              if chk:
+                  expected = chk[0].split("=", 1)[1].strip()
+                  assert expected == hashlib.md5(app_data).hexdigest(), "checksum 不一致"
+              has_meta = any(n.startswith("META-INF/") for n in names)
+              assert has_meta or chk, "既无 META-INF 签名结构也无 checksum 行"
+              inner = tarfile.open(fileobj=io.BytesIO(app_data), mode="r:gz")
+              inner_names = inner.getnames()
+              for must in ("bin/dashboard.py", "bin/fb_render.py",
+                           "bin/dash_config.py", "bin/dash_proc.py",
+                           "bin/dash_stats.py", "bin/dash_modules.py",
+                           "bin/dash_http.py", "bin/neon_crypto.py",
+                           "bin/neon_mod_runner.py",
+                           "web/index.html", "web/settings.html", "web/fb.html",
+                           "web/assets/app.js", "web/assets/settings.js",
+                           "web/assets/style.css", "web/assets/settings.css",
+                           "ui/config",
+                           "bin/volc-plan.neon-dash", "bin/glm-plan.neon-dash",
+                           "bin/minimax-plan.neon-dash", "bin/kimi-plan.neon-dash",
+                           "config/privilege"):
+                  assert must in inner_names, "%s app.tgz 缺少: %s" % (fpk, must)
+              assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo"))
+                             for n in inner_names), "%s 夹带字节码缓存" % fpk
+              spec = lock["arch"][arch]
+              meta = json.loads(inner.extractfile("obscura/build.json").read().decode())
+              assert meta.get("version") == lock["version"], meta
+              assert meta.get("arch") == arch, meta
+              assert meta.get("archive") == spec["asset"], meta
+              assert meta.get("sha256") == spec["sha256"], meta
+              arc_name = "obscura/" + spec["asset"]
+              assert arc_name in inner_names, "%s 缺少内置内核归档 %s" % (fpk, arc_name)
+              arc_data = inner.extractfile(arc_name).read()
+              assert hashlib.sha256(arc_data).hexdigest() == spec["sha256"], "%s 内核归档摘要不符" % fpk
+              assert "obscura/LICENSE" in inner_names, "%s 缺少 Obscura LICENSE" % fpk
+              for name in ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan"):
+                  import zipfile
+                  with zipfile.ZipFile(io.BytesIO(inner.extractfile(
+                          "bin/%s.neon-dash" % name).read())) as mz:
+                      assert "manifest.json" in mz.namelist(), name
+              print("OK %s: %s platform=%s, obscura=%s, 内核 %.1f MB, app.tgz %d 文件"
+                    % (label, fpk, want_platform, arch, len(arc_data) / 1048576.0,
+                       len(inner_names)))
           PY
 
       - name: 生成校验和
@@ -228,7 +244,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fnos-dashboard-${{ github.ref_name }}
-          path: dist/*
+          path: dist/*.fpk
           if-no-files-found: error
 
       - name: 附着到 GitHub Release
@@ -237,5 +253,5 @@ jobs:
         with:
           prerelease: ${{ startsWith(github.ref_name, 'beta-') }}
           files: |
-            ${{ steps.build.outputs.fpk }}
+            dist/neon-dashboard_*.fpk
             dist/SHA256SUMS.txt

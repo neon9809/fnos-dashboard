@@ -1,14 +1,19 @@
 #!/bin/bash
-# fnOS 状态监视 —— 构建与打包脚本
+# fnOS 状态监视 —— 构建与打包脚本（x86_64 / arm64 分别出包）
 #
-# 用法（两种签名材料）：
+# 用法：
+#   ./build.sh --arch x86          # 生成 x86_64 包（内置 obscura-x86_64-linux.tar.gz）
+#   ./build.sh --arch arm          # 生成 arm64 包（内置 obscura-aarch64-linux.tar.gz）
+#   ./build.sh --arch x86 --nosign # 仅本地调试，产出未签名包
+#   ./build.sh --prepare           # 只准备图标/模组/权限，不下载内核、不生成 .fpk
+#
+# 签名：
 #   1) 开发者证书（FPK 包签名，上架必须）二选一：
 #        fnpack cert import -key ./developer.key -crt ./developer.crt   # 导入一次
 #      或
 #        export FPK_KEY=./developer.key FPK_CERT=./developer.crt
 #   2) 官方模组签名私钥（可选，不设则官方 .neon-dash 为「未签名」）：
 #        export NDASH_KEY=/path/to/neon-dash.secret
-#   然后：./build.sh
 set -e
 cd "$(dirname "$0")"
 export PYTHONDONTWRITEBYTECODE=1
@@ -17,14 +22,22 @@ export PYTHONDONTWRITEBYTECODE=1
 find app config cmd tools neon-dash -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 find app config cmd tools neon-dash -name '*.pyc' -delete 2>/dev/null || true
 
-# 可选参数 --prepare：只准备图标/模组/权限，不要求生成 .fpk；
-# 默认模式必须真正产出 .fpk，找不到 fnpack 时以非零退出（避免假成功）。
 PREPARE_ONLY=0
-for arg in "$@"; do
-    case "$arg" in
+SIMULATE_ARCH=""
+ARCH_ARG="auto"
+NOSIGN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
         --prepare|--prepare-only) PREPARE_ONLY=1 ;;
-        *) echo "未知参数：$arg"; exit 2 ;;
+        --arch)
+            shift
+            [ $# -gt 0 ] || { echo "--arch 需要参数（x86 / arm）" >&2; exit 2; }
+            ARCH_ARG="$1" ;;
+        --arch=*) ARCH_ARG="${1#--arch=}" ;;
+        --nosign) NOSIGN=1 ;;
+        *) echo "未知参数：$1" >&2; exit 2 ;;
     esac
+    shift
 done
 
 if [ -z "${NDASH_KEY:-}" ]; then
@@ -48,31 +61,80 @@ done
 echo "[3/4] 设置脚本执行权限..."
 chmod +x build.sh cmd/* app/bin/*.py tools/*.py
 if [ "$PREPARE_ONLY" = "1" ]; then
-    echo "[4/4] --prepare 模式：仅准备文件，未生成 .fpk。"
+    echo "[4/4] --prepare 模式：仅准备文件，未下载内核、未生成 .fpk。"
     exit 0
 fi
-if command -v fnpack >/dev/null 2>&1; then
-    echo "[4/4] 使用 fnpack 打包（需 V1.3.3+，支持签名）..."
-    if [ -n "${FPK_KEY:-}" ] && [ -n "${FPK_CERT:-}" ]; then
-        # 显式传入签名材料：export FPK_KEY=developer.key FPK_CERT=developer.crt
-        fnpack build --key "$FPK_KEY" --cert "$FPK_CERT"
-        echo "完成：已用指定开发者证书签名，生成【已签名】.fpk（可提交上架）。"
-    elif fnpack build; then
-        # fnpack cert import 导入过开发者证书时，默认即用已导入证书签名
-        echo "完成：使用已导入的开发者证书签名，生成【已签名】.fpk（可提交上架）。"
-    else
-        echo "未找到可用的开发者证书，无法生成签名包。请任选其一："
-        echo "  fnpack cert import -key ./developer.key -crt ./developer.crt   # 导入一次"
-        echo "  FPK_KEY=./developer.key FPK_CERT=./developer.crt ./build.sh   # 临时指定"
-        echo "  （仅本地调试可改用未签名包：fnpack build --nosign，不可提交上架）"
-        exit 1
-    fi
-else
+
+case "$(echo "$ARCH_ARG" | tr '[:upper:]' '[:lower:]')" in
+    auto|x86|x86_64|amd64|x64) ARCH_KEY="x86_64" ;;
+    arm|arm64|aarch64) ARCH_KEY="aarch64" ;;
+    *) echo "不支持的架构：$ARCH_ARG（可选 x86 / arm）" >&2; exit 2 ;;
+esac
+if [ "$ARCH_ARG" = "auto" ]; then
+    M="$(uname -m | tr '[:upper:]' '[:lower:]')"
+    case "$M" in
+        x86_64|amd64) ARCH_KEY="x86_64" ;;
+        aarch64|arm64) ARCH_KEY="aarch64" ;;
+        *) echo "当前主机架构 $M 不在支持列表，请显式指定 --arch x86|arm" >&2; exit 2 ;;
+    esac
+fi
+VER="$(grep -E '^version=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')"
+STAGE="dist/build-${ARCH_KEY}"
+if [ "$ARCH_KEY" = "aarch64" ]; then ARCH_TAG="arm64"; else ARCH_TAG="x86_64"; fi
+
+echo "[4/4] 准备 ${ARCH_KEY} 构建目录（内置 Obscura ${ARCH_KEY} 内核）..."
+python3 tools/prepare_fpk.py --arch "$ARCH_KEY" --stage "$STAGE"
+
+if ! command -v fnpack >/dev/null 2>&1; then
     echo "错误：未检测到 fnpack，无法生成 .fpk。" >&2
-    echo "  安装 fnpack 后执行 'fnpack build'，或用 './build.sh --prepare' 仅准备文件（不生成包）。" >&2
+    echo "  安装 fnpack 后执行 './build.sh --arch $ARCH_ARG'，或用 './build.sh --prepare' 仅准备文件（不生成包）。" >&2
     echo "  https://developer.fnnas.com/docs/cli/fnpack" >&2
     exit 1
 fi
+
+fnpack_run() {
+    if [ "$NOSIGN" = "1" ]; then
+        fnpack build --nosign -d "$STAGE"
+        return
+    fi
+    if [ -n "${FPK_KEY:-}" ] && [ -n "${FPK_CERT:-}" ]; then
+        fnpack build --key "$FPK_KEY" --cert "$FPK_CERT" -d "$STAGE"
+        return
+    fi
+    if fnpack build -d "$STAGE"; then
+        return 0
+    fi
+    return 1
+}
+
+if [ "$NOSIGN" = "1" ]; then
+    echo "使用 --nosign 生成未签名包（仅本地调试）。"
+    fnpack_run
+elif [ -n "${FPK_KEY:-}" ] && [ -n "${FPK_CERT:-}" ]; then
+    fnpack_run
+    echo "完成：已用指定开发者证书签名，生成【已签名】.fpk（可提交上架）。"
+elif fnpack_run; then
+    echo "完成：使用已导入的开发者证书签名，生成【已签名】.fpk（可提交上架）。"
+else
+    echo "未找到可用的开发者证书，无法生成签名包。请任选其一："
+    echo "  fnpack cert import -key ./developer.key -crt ./developer.crt   # 导入一次"
+    echo "  FPK_KEY=./developer.key FPK_CERT=./developer.crt ./build.sh --arch $ARCH_ARG   # 临时指定"
+    echo "  ./build.sh --arch $ARCH_ARG --nosign   # 未签名，仅本地调试"
+    exit 1
+fi
+
+FPK_RAW="$(find . -maxdepth 3 -name '*.fpk' -newer "$STAGE/manifest" -not -path './dist/build-*/*' 2>/dev/null | head -n 1)"
+if [ -z "$FPK_RAW" ]; then
+    FPK_RAW="$(ls -t *.fpk dist/build-*/*.fpk 2>/dev/null | head -n 1 || true)"
+fi
+if [ -z "$FPK_RAW" ] || [ ! -f "$FPK_RAW" ]; then
+    echo "错误：fnpack 未产出 .fpk" >&2
+    exit 1
+fi
+mkdir -p dist
+OUT="dist/${APPNAME:-neon-dashboard}_${VER}_${ARCH_TAG}.fpk"
+mv "$FPK_RAW" "$OUT"
+echo "输出：$OUT ($(du -h "$OUT" | cut -f1))"
 
 echo ""
 echo "本地预览（无需安装）：python3 app/bin/dashboard.py --port 8199 --web app/web --allow-loopback-admin"

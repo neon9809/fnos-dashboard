@@ -1,4 +1,5 @@
 dist/
+.build-cache/
 __pycache__/
 *.pyc
 .DS_Store
@@ -10,6 +11,8 @@ fnos-fpk-dev/
 *.db-wal
 *.ndjson
 app/bin/*.neon-dash
+app/obscura/*.tar.gz
+app/obscura/build.json
 developer.key
 developer.crt
 *.fpk
