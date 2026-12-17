@@ -59,7 +59,7 @@ jobs:
           python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_proc.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py tools/pack_fpk.py neon-dash/ndash.py neon-dash/preview.py
           node --check app/web/assets/app.js
           node --check app/web/assets/settings.js
-          bash -n cmd/* build.sh
+          for f in cmd/* build.sh; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
 
       - name: 运行回归测试
         run: python3 -m unittest discover -s tests -v
