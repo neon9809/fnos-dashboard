@@ -35,7 +35,6 @@
   .kv{color:var(--dim);font-size:.85em;font-variant-numeric:tabular-nums}
   .kv b{color:var(--text);font-weight:600}
   .cpubig{font-weight:800;line-height:1;font-variant-numeric:tabular-nums;font-size:3.2em}
-  /* 紧凑档（矮屏，如 800×600）：压缩 CPU 卡字号与留白，防柱被挤到与数字重叠 */
   body.cmp .card{padding:8px 12px}
   body.cmp .chead{margin-bottom:2px}
   body.cmp .cpubig{font-size:1.75em}
@@ -95,7 +94,6 @@
   .lrow:last-child{border-bottom:none}
   .album{flex:1;min-height:0;position:relative;overflow:hidden}
   .album img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-  /* 日历：竖长条卡片 —— 顶部日期行（大日期+星期横排），下方月历表撑满 */
   .cal{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
   .cal .big-day{display:flex;align-items:baseline;gap:10px;flex:0 0 auto}
   .cal .big-day .d{font-size:2.6em;font-weight:800;color:var(--accent);line-height:1}
@@ -104,7 +102,6 @@
   .card .cal{min-height:0}
   .card .cal table{font-variant-numeric:tabular-nums}
   .cal td.today{background:var(--accent);color:#fff;border-radius:8px;font-weight:700}
-  /* 天气：竖长条卡片 —— 顶部当前温度行，下方逐日预报撑满 */
   .wx{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
   .wx .cur{display:flex;align-items:baseline;gap:10px;flex:0 0 auto}
   .wx .cur .t{font-size:2.4em;font-weight:800;font-variant-numeric:tabular-nums;color:var(--accent);line-height:1}
@@ -113,7 +110,6 @@
   .wx .fc .f span{color:var(--dim);font-size:.95em}
   .wx .fc .f b{color:var(--text)}
   .err{color:var(--danger);font-weight:700}
-  .ring{transform:rotate(-90deg)}
   .ring .track{fill:none;stroke:rgba(147,165,196,.18)}
   .ring .fill{fill:none;stroke-linecap:round}
   .ring text{fill:var(--text);font-weight:800;font-family:inherit}
@@ -134,24 +130,25 @@
 <script>
 "use strict";
 var PAL = {
-  midnight:{bg:"#0a1322",accent:"#3b82f6",warn:"#f59e0b",danger:"#f87171",down:"#34d399",up:"#fbbf24"},
-  graphite:{bg:"#0e1013",accent:"#2dd4bf",warn:"#f59e0b",danger:"#fb7185",down:"#4ade80",up:"#fbbf24"},
-  emerald:{bg:"#04231a",accent:"#34d399",warn:"#fbbf24",danger:"#fb7185",down:"#5eead4",up:"#fcd34d"},
-  solar:{bg:"#1c1204",accent:"#f59e0b",warn:"#fbbf24",danger:"#f87171",down:"#4ade80",up:"#60a5fa"},
-  sakura:{bg:"#fdf1f6",accent:"#ec4899",warn:"#d97706",danger:"#e11d48",down:"#10b981",up:"#8b5cf6"},
-  light:{bg:"#f1f4f9",accent:"#2563eb",warn:"#d97706",danger:"#dc2626",down:"#059669",up:"#d97706"}
+  midnight:{bg:"#0a1322",panel:"#0f1b30",panel2:"#12203a",line:"rgba(147,165,196,.22)",text:"#e8eefb",dim:"#93a5c4",accent:"#3b82f6",warn:"#f59e0b",danger:"#f87171",down:"#34d399",up:"#fbbf24"},
+  graphite:{bg:"#0e1013",panel:"#171b22",panel2:"#1c2028",line:"rgba(255,255,255,.12)",text:"#e7eaf0",dim:"#9aa3b2",accent:"#2dd4bf",warn:"#f59e0b",danger:"#fb7185",down:"#4ade80",up:"#fbbf24"},
+  emerald:{bg:"#04231a",panel:"#0b3226",panel2:"#0e3a2c",line:"rgba(120,255,200,.16)",text:"#e4f7ee",dim:"#8fc4ad",accent:"#34d399",warn:"#fbbf24",danger:"#fb7185",down:"#5eead4",up:"#fcd34d"},
+  solar:{bg:"#1c1204",panel:"#2b1c08",panel2:"#33210b",line:"rgba(255,200,120,.16)",text:"#fdf3e0",dim:"#c9a878",accent:"#f59e0b",warn:"#fbbf24",danger:"#f87171",down:"#4ade80",up:"#60a5fa"},
+  sakura:{bg:"#fdf1f6",panel:"#ffffff",panel2:"#f8e6ef",line:"#ecd0e0",text:"#402a35",dim:"#8c5d70",accent:"#ec4899",warn:"#d97706",danger:"#e11d48",down:"#10b981",up:"#8b5cf6"},
+  light:{bg:"#f1f4f9",panel:"#ffffff",panel2:"#e8eef7",line:"#cfd9e8",text:"#1e293b",dim:"#526077",accent:"#2563eb",warn:"#d97706",danger:"#dc2626",down:"#059669",up:"#d97706"}
 };
 var cfg = {}, sysData = null, modules = {}, offline = true, pages = [], pageIdx = 0,
-    rotateSec = 15, albumOk = false, theme = "midnight";
+    rotateSec = 15, albumOk = false, theme = "midnight", rotateDue = Date.now() + 15000,
+    pollSeq = 0, appliedSeq = 0, lastLayout = "", firstData = false;
 
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
-function pc(p){return p<60?"var(--accent)":p<85?"var(--warn)":"var(--danger)";}
-function tcol(t){return t>=80?"var(--danger)":t>=65?"var(--warn)":"var(--text)";}
+function pc(p){p=Number(p)||0;return p<60?"var(--accent)":p<85?"var(--warn)":"var(--danger)";}
+function tcol(t){t=Number(t);return t>=80?"var(--danger)":t>=65?"var(--warn)":"var(--text)";}
 function hb(n){n=parseFloat(n||0);var u=["B","KB","MB","GB","TB","PB"],i=0;
   while(n>=1024&&i<u.length-1){n/=1024;i++;}
   return (i===0?n.toFixed(0):n>=100?n.toFixed(0):n>=10?n.toFixed(1):n.toFixed(2))+" "+u[i];}
-function fcd(s){s=Math.max(0,parseInt(s||0));
+function fcd(s){s=Math.max(0,parseInt(s||0,10)||0);
   if(s>=86400)return Math.floor(s/86400)+"d "+Math.floor(s%86400/3600)+"h";
   if(s>=3600)return Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m";
   return Math.max(1,Math.floor(s/60))+"m";}
@@ -159,26 +156,37 @@ function vname(m){var t=(m||"").replace(/\/+$/,"").split("/").pop()||"";
   var mm=t.match(/^vol(\d+)$/i);if(mm)return "v"+mm[1];
   if(!t||t==="."||t==="..")return "sys";return t.slice(0,8);}
 function S(){return (sysData&&sysData.stats)||{};}
+function isF(){return cfg.temp_unit==="F";}
+function tconv(c){c=Number(c);return isF()?c*9/5+32:c;}
+function tunit(){return isF()?"℉":"℃";}
+function tempFmt(c,digits,withUnit){if(c==null||!isFinite(Number(c)))return "--";
+  var v=tconv(c);return v.toFixed(digits)+(withUnit===false?"":tunit());}
+function med(vals){if(!vals||!vals.length)return 0;var a=vals.slice().sort(function(x,y){return x-y;}),
+  n=a.length;return n%2?a[(n-1)/2]:(a[n/2-1]+a[n/2])/2;}
+function num(v){return (typeof v==="number"&&isFinite(v))?v:null;}
 
 function ring(pct,val,unit,size,color,tick){
+  pct=Math.max(0,Math.min(100,Number(pct)||0));
   var r=size*0.39,sw=Math.max(5,size*0.12),c=size/2,C=2*Math.PI*r,
-      d=C*Math.min(100,pct)/100,tk="";
+      d=C*pct/100,tk="";
   if(tick){var dx=(c-r-sw)*0.809,dy=c-(r+sw)*0.588,
       x1=(c+dx).toFixed(1),y1=(c-dy).toFixed(1),
       x2=(c+(dx)*1.18).toFixed(1),y2=(c-(dy)*1.18).toFixed(1);
     tk='<line class="tick" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'"/>';}
   var fs=Math.round(size*0.30);
+  /* 仅旋转圆环（<g>），文字保持水平可读 */
   return '<svg class="ring" width="'+size+'" height="'+size+'" viewBox="0 0 '+size+' '+size+'">'
+    +'<g transform="rotate(-90 '+c+' '+c+')">'
     +'<circle class="track" cx="'+c+'" cy="'+c+'" r="'+r+'" stroke-width="'+sw+'"/>'
     +'<circle class="fill" cx="'+c+'" cy="'+c+'" r="'+r+'" stroke="'+color+'" stroke-width="'+sw
-    +'" stroke-dasharray="'+d.toFixed(1)+' '+C.toFixed(1)+'"/>'+tk
+    +'" stroke-dasharray="'+d.toFixed(1)+' '+C.toFixed(1)+'"/>'+tk+'</g>'
     +'<text x="'+c+'" y="'+(c+fs*0.34).toFixed(1)+'" text-anchor="middle" font-size="'+fs+'">'+esc(val)+'</text>'
     +(unit?'<text class="u" x="'+c+'" y="'+(c+fs*0.34+Math.round(fs*0.48)+3).toFixed(1)+'" text-anchor="middle" font-size="'+Math.round(fs*0.44)+'">'+esc(unit)+'</text>':"")
     +'</svg>';}
 
 function donutCell(name,pct,free,rs,total){
   var c=pc(pct),nm=esc(name);
-  return '<div class="donut">'+ring(pct,Math.round(pct),"%",rs,c,name==="total")
+  return '<div class="donut">'+ring(pct,Math.round(Number(pct)||0),"%",rs,c,name==="total")
     +'<div class="di"><span class="dn'+(name==="total"?" total":"")+'">'+nm+'</span>'
     +'<span class="ds">剩 '+(free!=null?free:"--")+'</span></div></div>';}
 
@@ -189,27 +197,26 @@ function cpuCard(st){
     +(cpu.core_count||0)+' 核</span></div>'
     +'<div style="display:flex;align-items:baseline;gap:10px"><span class="cpubig" style="color:'
     +pc(cpu.usage||0)+'">'+(cpu.usage==null?"--":Number(cpu.usage||0).toFixed(0))+'<small style="font-size:.36em;color:var(--dim)">%</small></span>'
-    +'<span class="kv">负载 <b>'+((cpu.load||[]).slice(0,3).map(function(x){return x.toFixed(2);}).join(" ")||"--")+'</b></span></div>'
+    +'<span class="kv">负载 <b>'+((cpu.load||[]).slice(0,3).map(function(x){return Number(x).toFixed(2);}).join(" ")||"--")+'</b></span></div>'
     +'<div class="bars">';
   (cores.map(function(u,i){return [i,u];}).sort(function(a,b){return b[1]-a[1];}).slice(0,4))
   .forEach(function(it){
-    var u=it[1],col=pc(u),temp=ct[it[0]],fr=freqs[it[0]];
+    var u=Number(it[1])||0,col=pc(u),temp=ct[it[0]],fr=freqs[it[0]];
     h+='<div class="tb"><div style="font-weight:700;color:'+tcol(temp||0)+'">'
-      +(temp!=null?temp.toFixed(0)+"℃":"--")+'</div>'
+      +(temp!=null?tempFmt(temp,0,true):"--")+'</div>'
       +'<div class="track"><div class="fill" style="height:'+Math.min(100,u)+'%;background:'+col+'"></div>'
-      +'<div class="pct">'+Number(u||0).toFixed(0)+'%</div></div>'
+      +'<div class="pct">'+u.toFixed(0)+'%</div></div>'
       +'<div style="font-weight:600">C'+it[0]+'</div>'
-      +'<div class="kv">'+(fr?(fr/1000).toFixed(2)+"G":"--")+'</div></div>';});
+      +'<div class="kv">'+(fr?(Number(fr)/1000).toFixed(2)+"G":"--")+'</div></div>';});
   h+='</div>';
   if(cores.length){
-    var cs=cores,mx=Math.max.apply(null,cs),mn=Math.min.apply(null,cs),
-        md=cs.slice().sort(function(a,b){return a-b;})[Math.floor(cs.length/2)],
-        av=cs.reduce(function(a,b){return a+b;},0)/cs.length;
+    var cs=cores.map(function(x){return Number(x)||0;}),mx=Math.max.apply(null,cs),mn=Math.min.apply(null,cs),
+        md=med(cs),av=cs.reduce(function(a,b){return a+b;},0)/cs.length;
     h+='<div class="stat4" style="margin-top:8px">'
-      +'<div class="s"><div class="k">最高</div><div class="v" style="color:'+pc(mx)+'">'+Number(mx||0).toFixed(0)+'%</div><div class="who">C'+cs.indexOf(mx)+'</div></div>'
-      +'<div class="s"><div class="k">最低</div><div class="v" style="color:var(--text)">'+Number(mn||0).toFixed(0)+'%</div><div class="who">&nbsp;</div></div>'
-      +'<div class="s"><div class="k">中位</div><div class="v" style="color:var(--text)">'+Number(md||0).toFixed(0)+'%</div><div class="who">&nbsp;</div></div>'
-      +'<div class="s"><div class="k">平均</div><div class="v" style="color:var(--text)">'+Number(av||0).toFixed(0)+'%</div><div class="who">&nbsp;</div></div></div>';}
+      +'<div class="s"><div class="k">最高</div><div class="v" style="color:'+pc(mx)+'">'+mx.toFixed(0)+'%</div><div class="who">C'+cs.indexOf(mx)+'</div></div>'
+      +'<div class="s"><div class="k">最低</div><div class="v" style="color:var(--text)">'+mn.toFixed(0)+'%</div><div class="who">&nbsp;</div></div>'
+      +'<div class="s"><div class="k">中位</div><div class="v" style="color:var(--text)">'+md.toFixed(0)+'%</div><div class="who">&nbsp;</div></div>'
+      +'<div class="s"><div class="k">平均</div><div class="v" style="color:var(--text)">'+av.toFixed(0)+'%</div><div class="who">&nbsp;</div></div></div>';}
   return h+'</div>';}
 
 function memTile(mem){
@@ -235,28 +242,27 @@ function tempTile(temps,wide){
   if(temps.length<=4&&!wide){
     var chips=temps.map(function(sn){
       return '<div class="chip"><span class="n">'+esc(sn.label)+'</span><span class="v" style="color:'
-        +tcol(sn.celsius===65||sn.celsius===64?66:sn.celsius)+'">'+Number(sn.celsius||0).toFixed(1)+'℃</span></div>';}).join("");
+        +tcol(sn.celsius===65||sn.celsius===64?66:sn.celsius)+'">'+tempFmt(sn.celsius,1,true)+'</span></div>';}).join("");
     return '<div class="card">'+head+'<div style="display:flex;flex-wrap:wrap;gap:6px;align-content:center;flex:1">'+chips+'</div></div>';}
-  var vs=temps.map(function(x){return x.celsius;}),
+  var vs=temps.map(function(x){return Number(x.celsius)||0;}),
       hi=Math.max.apply(null,vs),lo=Math.min.apply(null,vs),
-      md=vs.slice().sort(function(a,b){return a-b;})[Math.floor(vs.length/2)],
+      md=med(vs),
       av=vs.reduce(function(a,b){return a+b;},0)/vs.length,
       hs=temps.filter(function(x){return x.celsius===hi;})[0],
       ls=temps.filter(function(x){return x.celsius===lo;})[0];
-  var statCells='<div class="s"><div class="k">最低</div><div class="v ok" style="color:var(--ok)">'+Number(lo||0).toFixed(1)+'℃</div><div class="who">'+esc(ls.label)+'</div></div>'
-    +'<div class="s"><div class="k">平均</div><div class="v" style="color:var(--text)">'+Number(av||0).toFixed(1)+'℃</div><div class="who">&nbsp;</div></div>'
-    +'<div class="s"><div class="k">中位</div><div class="v" style="color:var(--text)">'+Number(md||0).toFixed(1)+'℃</div><div class="who">&nbsp;</div></div>'
-    +'<div class="s"><div class="k">最高</div><div class="v warn" style="color:var(--warn)">'+Number(hi||0).toFixed(1)+'℃</div><div class="who">'+esc(hs.label)+'</div></div>';
+  var statCells='<div class="s"><div class="k">最低</div><div class="v ok" style="color:var(--ok)">'+tempFmt(lo,1,true)+'</div><div class="who">'+esc(ls.label)+'</div></div>'
+    +'<div class="s"><div class="k">平均</div><div class="v" style="color:var(--text)">'+tempFmt(av,1,true)+'</div><div class="who">&nbsp;</div></div>'
+    +'<div class="s"><div class="k">中位</div><div class="v" style="color:var(--text)">'+tempFmt(md,1,true)+'</div><div class="who">&nbsp;</div></div>'
+    +'<div class="s"><div class="k">最高</div><div class="v warn" style="color:var(--warn)">'+tempFmt(hi,1,true)+'</div><div class="who">'+esc(hs.label)+'</div></div>';
   if(wide){
-    /* 紧凑档（矮屏）：一行横排「小环 + 四格统计」，把高度让给 CPU/存储那行 */
     return '<div class="card">'+head
       +'<div style="display:flex;align-items:center;gap:12px;flex:1;min-height:0">'
-      +ring(Math.min(110,hi),Number(hi||0).toFixed(0),"℃",84,"var(--warn)")
+      +ring(Math.min(110,tconv(hi)),Number(tconv(hi)).toFixed(0),tunit(),84,"var(--warn)")
       +'<div class="stat4" style="flex:1;min-width:0">'+statCells+'</div>'
       +'</div></div>';}
   return '<div class="card">'+head
     +'<div style="display:flex;align-items:center;gap:12px;flex:1;min-height:0">'
-    +ring(Math.min(110,hi),Number(hi||0).toFixed(0),"℃",96,"var(--warn)")
+    +ring(Math.min(110,tconv(hi)),Number(tconv(hi)).toFixed(0),tunit(),96,"var(--warn)")
     +'<div class="kv">'+esc(hs.label)+'（'+esc(hs.chip)+'）</div></div>'
     +'<div class="stat4" style="flex:1;margin-top:6px">'+statCells+'</div></div>';}
 
@@ -266,7 +272,7 @@ function diskTile(disks){
   if(disks.length>12){shown=disks.slice().sort(function(a,b){return b.usage-a.usage;}).slice(0,11);
     var tot=disks.reduce(function(a,d){return a+d.total;},0),
         used=disks.reduce(function(a,d){return a+d.used;},0);
-    shown.push({mount:"total",usage:used/tot*100,free:tot-used});}
+    shown.push({mount:"total",usage:tot?used/tot*100:0,free:tot-used});}
   var cells=shown.map(function(d){
     var nm=vname(d.mount),free=hb(d.free!=null?d.free:d.total-d.used);
     return donutCell(nm,d.usage,free,52);}).join("");
@@ -286,39 +292,56 @@ function pageSystem(st){
     +'<div class="cmpr2" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:1;min-height:0">'+mem+net+'</div>'
     +'<div style="flex:0 0 auto">'+tc+'</div></div>';}
 
-function pageCalWeather(mods){
-  var cal=mods.calendar,wx=mods.weather||{};
-  var calCard='<div class="card" style="flex:1"><div class="chead"><span class="t">日历</span><span class="b">'
+function calCardHtml(cal){
+  var h='<div class="card" style="flex:1"><div class="chead"><span class="t">日历</span><span class="b">'
     +(cal?cal.year+"-"+("0"+cal.month).slice(-2):"")+'</span></div>';
   if(cal){
-    calCard+='<div class="cal"><div class="big-day"><span class="d">'+("0"+cal.day).slice(-2)+'</span>'
+    h+='<div class="cal"><div class="big-day"><span class="d">'+("0"+cal.day).slice(-2)+'</span>'
       +'<span class="kv">'+esc(cal.weekday||"")+'</span></div><table><tr>'
       +"一二三四五六日".split("").map(function(c){return "<th>"+c+"</th>";}).join("")+'</tr>'
       +(cal.weeks||[]).map(function(wk){return "<tr>"+wk.map(function(d){
-          return "<td"+(d&&d.today?' class="today"':"")+">"+(d?d.d:"")+"</td>";}).join("")+"</tr>";}).join("")
+          return "<td"+(d&&d.today?' class="today"':"")+">"+(d?d.day||d.d:"")+"</td>";}).join("")+"</tr>";}).join("")
       +'</table></div>';}
-  else calCard+='<div class="kv" style="flex:1">未启用</div>';
-  calCard+='</div>';
-  var wxCard='<div class="card"><div class="chead"><span class="t">天气</span><span class="b">'
+  else h+='<div class="kv" style="flex:1">未启用</div>';
+  return h+'</div>';}
+
+function wxCardHtml(wx){
+  wx=wx||{};
+  var h='<div class="card"><div class="chead"><span class="t">天气</span><span class="b">'
     +esc(wx.city||"")+'</span></div>';
-  if(wx.error)wxCard+='<div class="err">'+esc(wx.error)+'</div>';
-  else if(wx.current){
-    wxCard+='<div class="wx"><div class="cur"><span class="t">'
-      +(wx.current.temp!=null?wx.current.temp.toFixed(0)+"℃":"--")+'</span>'
-      +'<span class="kv">'+esc(wx.city||"")+'</span></div><div class="fc">';
+  var cur=wx.current||{};
+  if(wx.error&&wx.current==null&&(!wx.daily||!wx.daily.length)){
+    h+='<div class="err">'+esc(wx.error)+'</div>';
+  } else if(wx.current||((wx.daily||[]).length)) {
+    h+='<div class="wx"><div class="cur"><span class="t">'
+      +(cur.temp!=null?tempFmt(cur.temp,0,true):"--")+'</span>'
+      +'<span class="kv">'+esc(cur.text||"")+(wx.error?' · 缓存':"")+'</span></div><div class="fc">';
     (wx.daily||[]).slice(0,5).forEach(function(d){
-      wxCard+='<div class="f"><span>'+esc((d.date||"").slice(5))+'</span><b>'
-        +(d.max!=null?d.max.toFixed(0)+"℃":"--")+'</b></div>';});
-    wxCard+='</div></div>';}
-  else wxCard+='<div class="kv" style="flex:1">未启用或暂无数据</div>';
-  wxCard+='</div>';
-  return '<div class="grid" style="grid-template-columns:1fr 1fr;grid-template-rows:1fr">'
-    +calCard+wxCard+'</div>';
-}
+      h+='<div class="f"><span>'+esc((d.date||"").slice(5))+(d.text?" "+esc(d.text):"")+'</span><b>'
+        +(d.max!=null?tempFmt(d.max,0,false)+"/":"")+(d.min!=null?tempFmt(d.min,0,true):"--")+'</b></div>';});
+    if(wx.hourly&&wx.hourly.length){
+      h+='<div class="f"><span>'
+        +wx.hourly.slice(0,4).map(function(hr){return esc(hr.time)+" "+tempFmt(hr.temp,0,false);}).join(" · ")
+        +'</span></div>';}
+    if(wx.indices&&wx.indices.length){
+      h+='<div class="f"><span>'
+        +wx.indices.slice(0,2).map(function(ix){return esc(ix.name)+" "+esc(ix.category||ix.level||"");}).join(" · ")
+        +'</span></div>';}
+    h+='</div></div>';}
+  else h+='<div class="kv" style="flex:1">暂无数据</div>';
+  return h+'</div>';}
+
+function pageCalWeather(mods){
+  var cal=mods.calendar,wx=mods.weather;
+  if(cal&&wx)return '<div class="grid" style="grid-template-columns:1fr 1fr;grid-template-rows:1fr">'
+    +calCardHtml(cal)+wxCardHtml(wx)+'</div>';
+  if(cal)return calCardHtml(cal);
+  if(wx)return wxCardHtml(wx);
+  return '<div class="card"><div class="kv" style="flex:1">未启用或暂无数据</div></div>';}
 
 function windowRow(w){
-  var col=pc(w.pct);
-  return '<div class="win">'+ring(w.pct,Number(w.pct||0).toFixed(0),"%",84,col)
+  var pct=num(w.pct),col=pct!=null?pc(pct):"var(--dim)";
+  return '<div class="win">'+ring(pct==null?0:pct,pct==null?"--":pct.toFixed(0),"%",84,col)
     +'<div class="wi"><span class="wl">'+esc(w.label)+'</span>'
     +'<span class="wr">重置 <b>'+fcd(w.remain_s)+'</b> 后（'+esc(w.reset_at||"")+'）</span>'
     +(paceTxt(w)?'<span class="wp"><span class="dot" style="background:'+col+'"></span>'+paceTxt(w)+'</span>':"")
@@ -326,8 +349,9 @@ function windowRow(w){
     +(w.used?'<div class="wabs">已用 <b>'+esc(w.used)+'</b> / '+esc(w.total||"")+' '+esc(w.unit||"")+'</div>':"")
     +'</div>';}
 function paceTxt(w){
-  if(!w.span_s||w.remain_s==null||w.span_s<=w.remain_s)return "";
-  var el=(w.span_s-w.remain_s)/w.span_s*100,r=w.pct/Math.max(1,el);
+  var pct=num(w.pct);
+  if(pct==null||!w.span_s||w.remain_s==null||w.span_s<=w.remain_s)return "";
+  var el=(w.span_s-w.remain_s)/w.span_s*100,r=pct/Math.max(1,el);
   return r>1.15?"消耗偏快":r>=0.85?"节奏正常":"平缓";}
 
 function planCell(p,fillerAlbum){
@@ -338,9 +362,10 @@ function planCell(p,fillerAlbum){
   if(p.error){h+='<div class="err" style="flex:1">'+esc(p.error)+'</div></div>';return h;}
   (p.windows||[]).slice(0,2).forEach(function(w){h+=windowRow(w);});
   var ex=(p.windows||[]).slice(2).map(function(w){
-      return esc(w.label)+" "+w.pct+"% 重置 "+fcd(w.remain_s);})
-    .concat((p.extra||[]).map(esc));
-  if(ex.length)h+='<div class="kv" style="margin-top:auto">'+ex.join(" · ").slice(0,60)+'</div>';
+      var pct=num(w.pct);
+      return esc(w.label)+" "+(pct==null?"--":pct.toFixed(0))+"% 重置 "+fcd(w.remain_s);})
+    .concat((p.extra||[]).map(function(x){return String(x);}));
+  if(ex.length)h+='<div class="kv" style="margin-top:auto">'+esc(ex.join(" · ").slice(0,60))+'</div>';
   return h+'</div>';}
 
 function pagePlans(list,filler){
@@ -380,7 +405,8 @@ function buildPages(){
   keys.forEach(function(k){var p=ext[k]||{};
     if((p.windows||[]).length||p.layout==="half")wins.push(p);else legacy.push(p);});
   var albumMode=cfg.album_mode||"filler",out=[{k:"system"}];
-  if(modules.calendar)out.push({k:"calwx"});
+  /* 天气与日历独立决定入页：单开任一模块都要能上屏 */
+  if(modules.calendar||modules.weather)out.push({k:"calwx"});
   for(var i=0;i<wins.length;i+=2){
     var pair=wins.slice(i,i+2),pg={k:"plans",list:pair};
     if(pair.length===1&&albumMode!=="page"&&albumOk)pg.filler=true;
@@ -403,47 +429,73 @@ function renderPage(){
 function applyCfg(){
   theme=cfg.theme||"midnight";
   var p=PAL[theme]||PAL.midnight,rs=document.documentElement.style;
-  rs.setProperty("--bg",p.bg);rs.setProperty("--panel",blend(p.bg));
-  rs.setProperty("--panel2",blend(p.bg,0.35));rs.setProperty("--line",blend(p.bg,0.55));
-  rs.setProperty("--text",p.text||"#e8eefb");rs.setProperty("--dim",p.dim||"#93a5c4");
+  rs.setProperty("--bg",p.bg);
+  rs.setProperty("--panel",p.panel||blend(p.bg,p.text,0.07));
+  rs.setProperty("--panel2",p.panel2||blend(p.bg,p.text,0.14));
+  rs.setProperty("--line",p.line||blend(p.bg,p.text,0.22));
+  rs.setProperty("--text",p.text||"#e8eefb");
+  rs.setProperty("--dim",p.dim||"#93a5c4");
   rs.setProperty("--accent",p.accent);rs.setProperty("--warn",p.warn);
   rs.setProperty("--danger",p.danger);rs.setProperty("--ok",p.down);
   rs.setProperty("--up",p.up);
   if(cfg.accent&&/^#[0-9a-fA-F]{6}$/.test(cfg.accent))rs.setProperty("--accent",cfg.accent);
-  rotateSec=Math.max(5,parseInt(cfg.rotate_seconds||15));}
-function blend(bg,t){
-  var m=(document.documentElement.style.getPropertyValue("--text")||"#e8eefb");
-  function h2r(h){h=h.replace("#","");return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];}
-  var a=h2r(bg),b=h2r(m.length?m:"#e8eefb");
+  var nrs=Math.max(5,parseInt(cfg.rotate_seconds||15,10)||15);
+  if(nrs!==rotateSec){rotateSec=nrs;scheduleRotate();}}
+function blend(bg,fg,t){
+  t=(typeof t==="number"&&isFinite(t))?t:0;
+  function h2r(h){h=String(h||"#000000").replace("#","");return [parseInt(h.slice(0,2),16)||0,parseInt(h.slice(2,4),16)||0,parseInt(h.slice(4,6),16)||0];}
+  var a=h2r(bg),b=h2r(fg||"#e8eefb");
   return "rgb("+a.map(function(v,i){return Math.round(v*(1-t)+b[i]*t);}).join(",")+")";}
+function scheduleRotate(){
+  if(window.__rotTimer)clearInterval(window.__rotTimer);
+  rotateDue=Date.now()+rotateSec*1000;
+  window.__rotTimer=setInterval(safe(function(){rotateDue=Date.now()+rotateSec*1000;next();}),rotateSec*1000);}
 function tick(){
   document.getElementById("clock").textContent=new Date().toLocaleTimeString("zh-CN",{hour12:false});
   var sd=S(); var u=(sd.host&&sd.host.uptime)||0;
   document.getElementById("host").textContent=((sd.host&&sd.host.hostname)||"fnOS");
   document.getElementById("extra").textContent=u>=86400?" · 运行 "+Math.floor(u/86400)+" 天":"";
   document.body.classList.toggle("off",offline);
-  document.getElementById("left").textContent=rotateSec-Math.floor((Date.now()/1000)%rotateSec)+"s";
-  document.body.classList.toggle("std",window.innerWidth/window.innerHeight>=1.4);
-  document.body.classList.toggle("cmp",window.innerWidth/window.innerHeight<1.4);
-  if(pages[pageIdx]&&pages[pageIdx].k==="system")renderPage();}
-var firstData = false;
+  document.getElementById("left").textContent=Math.max(0,Math.ceil((rotateDue-Date.now())/1000))+"s";
+  var lay=(window.innerWidth/Math.max(1,window.innerHeight)>=1.4)?"std":"cmp";
+  document.body.classList.toggle("std",lay==="std");
+  document.body.classList.toggle("cmp",lay==="cmp");
+  /* 仅当布局档位真正变化（会改变 DOM 结构）时才重绘当前页；时钟不再触发整页重绘 */
+  if(lay!==lastLayout){lastLayout=lay;if(pages[pageIdx]&&pages[pageIdx].k==="system")renderPage();}}
+function getJson(url){
+  return fetch(url).then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
+    .then(function(d){if(!d||d.ok!==true)throw new Error("bad payload");return d;});}
+function applyPoll(d){
+  offline=false;
+  sysData=d;
+  if(d.config){cfg=d.config;applyCfg();}
+}
 function poll(){
-  fetch("api/status").then(function(r){return r.json();}).then(function(d){
-    offline=false;sysData=d;cfg=d.config||{};applyCfg();
-    pages=buildPages();if(pageIdx>=pages.length)pageIdx=0;
-    return fetch("api/modules");}).then(function(r){return r.json();}).then(function(d){
-    modules=d.modules||{};firstData=true;renderPage();}).catch(function(){offline=true;});
-  fetch("api/photos/info").then(function(r){return r.json();}).then(function(d){albumOk=!!d.exists;})
-    .catch(function(){albumOk=false;});
-  pages=buildPages();if(pageIdx>=pages.length)pageIdx=0;renderPage();}
-function next(){pageIdx=(pageIdx+1)%pages.length;renderPage();}
+  var seq=++pollSeq;
+  getJson("api/status").then(function(d){
+    if(seq<appliedSeq)return;
+    applyPoll(d);
+    return getJson("api/modules").then(function(md){
+      if(seq<appliedSeq)return;
+      if(md.config){cfg=md.config;applyCfg();}
+      modules=md.modules||{};
+      appliedSeq=seq;
+      pages=buildPages();if(pageIdx>=pages.length)pageIdx=0;
+      firstData=true;
+      renderPage();
+    });
+  }).catch(function(){if(seq>=appliedSeq)offline=true;});
+  fetch("api/photos/info").then(function(r){return r.json();})
+    .then(function(d){albumOk=!!(d&&d.ok&&d.exists);}).catch(function(){albumOk=false;});}
+function next(){if(!pages.length)return;pageIdx=(pageIdx+1)%pages.length;renderPage();}
 function safe(fn){return function(){try{fn();}catch(e){window.__lastErr=String(e&&e.message||e);}};}
 function boot(){
+  /* 初始按当前布局设好档位，后续只有档位变化才重绘 */
+  lastLayout=(window.innerWidth/Math.max(1,window.innerHeight)>=1.4)?"std":"cmp";
+  document.body.classList.add(lastLayout);
   poll();
   setInterval(safe(poll),2000);
-  if(window.__rotTimer)clearInterval(window.__rotTimer);
-  window.__rotTimer=setInterval(safe(next),Math.max(5,parseInt(cfg.rotate_seconds||15))*1000);
-  setInterval(function(){rotateSec=Math.max(5,parseInt(cfg.rotate_seconds||15));},5000);
+  scheduleRotate();
   setInterval(safe(tick),500);safe(tick)();}
 window.__fbReady=function(){return firstData;};
 boot();

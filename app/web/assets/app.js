@@ -23,13 +23,18 @@ var lastStats = null;
 var coreEls = [];
 var HIST_LEN = 90;
 var sparkDirty = false;
+var pollSeq = 0, appliedSeq = 0;
+var lastDiskJson = "", lastDiskIoJson = "", lastTempJson = "", lastInfoJson = "", lastNetJson = "";
 
 /* ---------------- API ---------------- */
 function poll() {
+  var seq = ++pollSeq;
   fetch("api/status").then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
   }).then(function (data) {
+    if (!data || data.ok !== true || seq < appliedSeq) return;
+    appliedSeq = seq;
     hideOffline();
     var c = data.config || {};
     if (c.theme !== cfg.theme || c.accent !== cfg.accent ||
@@ -42,7 +47,7 @@ function poll() {
     lastStats = data.stats;
     render(data.stats);
     sparkDirty = true;
-  }).catch(function () { showOffline(); });
+  }).catch(function () { if (seq >= appliedSeq) showOffline(); });
 }
 
 function normalizeCfg(c) {
@@ -103,7 +108,13 @@ function setBig(id, val, cls) {
   var el = document.getElementById(id);
   if (!el) return;
   el.textContent = val == null ? "--" : val;
-  el.className = cls || "";
+  /* .big.warn / .big.danger 的样式要求告警类在 .big 父容器上 */
+  var host = el.parentElement;
+  if (host && host.classList.contains("big")) {
+    host.className = "big" + (cls ? " " + cls : "");
+  } else {
+    el.className = cls || "";
+  }
 }
 
 /* ---------------- 渲染 ---------------- */
@@ -188,15 +199,17 @@ function renderDiskIO(io) {
     detail.textContent = "读 " + fmtRate(d.read_bps) + " · 写 " + fmtRate(d.write_bps);
     top.appendChild(mount);
     top.appendChild(detail);
-    var total = Math.max(d.read_bps, d.write_bps, 1);
+    var total = d.read_bps + d.write_bps;
+    var rw = total > 0 ? d.read_bps / total * 100 : 0;
+    var ww = total > 0 ? d.write_bps / total * 100 : 0;
     var bar = document.createElement("div");
     bar.className = "bar";
     var fill = document.createElement("div");
     fill.className = "bar-fill";
-    fill.style.width = Math.min(100, d.read_bps / total * 100) + "%";
+    fill.style.width = rw.toFixed(1) + "%";
     var fill2 = document.createElement("div");
     fill2.className = "bar-fill warn";
-    fill2.style.width = Math.min(100 - (d.read_bps / total * 100), d.write_bps / total * 100) + "%";
+    fill2.style.width = ww.toFixed(1) + "%";
     bar.appendChild(fill);
     bar.appendChild(fill2);
     vol.appendChild(top);
@@ -300,43 +313,63 @@ function render(stats) {
   var hostOs = document.getElementById("host-os");
   if (hostOs) hostOs.textContent = host.os || "";
 
-  var cpu = stats.cpu || {};
-  pushHist(cpuHist, cpu.usage || 0);
-  setBig("cpu-usage", cpu.usage == null ? "--" : cpu.usage.toFixed(1), pctClass(cpu.usage));
-  var load = document.getElementById("cpu-load");
-  if (load && cpu.load) load.textContent = "负载 " + cpu.load[0].toFixed(2) + " / " + cpu.load[1].toFixed(2);
-  renderCores(cpu.cores || []);
+  var cards = cfg.cards || {};
+  if (cards.cpu !== false) {
+    var cpu = stats.cpu || {};
+    pushHist(cpuHist, cpu.usage || 0);
+    setBig("cpu-usage", cpu.usage == null ? "--" : cpu.usage.toFixed(1), pctClass(cpu.usage));
+    var load = document.getElementById("cpu-load");
+    if (load && cpu.load) load.textContent = "负载 " + cpu.load[0].toFixed(2) + " / " + cpu.load[1].toFixed(2);
+    renderCores(cpu.cores || []);
+  }
 
-  var mem = stats.memory || {};
-  setBig("mem-usage", mem.total ? mem.usage.toFixed(1) : "--", pctClass(mem.usage));
-  var memBar = document.getElementById("mem-bar");
-  if (memBar) memBar.style.width = Math.min(100, mem.usage || 0) + "%";
-  var memDetail = document.getElementById("mem-detail");
-  if (memDetail) memDetail.textContent = fmtBytes(mem.used) + " / " + fmtBytes(mem.total);
-  var memSwap = document.getElementById("mem-swap");
-  if (memSwap) memSwap.textContent = mem.swap_total
-    ? "Swap " + (mem.swap_used / mem.swap_total * 100).toFixed(1) + "%"
-    : "无 Swap";
+  if (cards.memory !== false) {
+    var mem = stats.memory || {};
+    setBig("mem-usage", mem.total ? mem.usage.toFixed(1) : "--", pctClass(mem.usage));
+    var memBar = document.getElementById("mem-bar");
+    if (memBar) memBar.style.width = Math.min(100, mem.usage || 0) + "%";
+    var memDetail = document.getElementById("mem-detail");
+    if (memDetail) memDetail.textContent = fmtBytes(mem.used) + " / " + fmtBytes(mem.total);
+    var memSwap = document.getElementById("mem-swap");
+    if (memSwap) memSwap.textContent = mem.swap_total
+      ? "Swap " + (mem.swap_used / mem.swap_total * 100).toFixed(1) + "%"
+      : "无 Swap";
+  }
 
-  renderDisks(stats.disks || []);
-  renderDiskIO(stats.disk_io);
+  if (cards.disk !== false) {
+    var dJson = JSON.stringify(stats.disks || []);
+    if (dJson !== lastDiskJson) { lastDiskJson = dJson; renderDisks(stats.disks || []); }
+  }
+  if (cards.diskio !== false) {
+    var ioJson = JSON.stringify(stats.disk_io || {});
+    if (ioJson !== lastDiskIoJson) { lastDiskIoJson = ioJson; renderDiskIO(stats.disk_io); }
+  }
 
-  var net = stats.net || {};
-  var primary = primaryIface(net);
-  var down = primary ? primary.rx_rate : 0;
-  var up = primary ? primary.tx_rate : 0;
-  pushHist(downHist, down);
-  pushHist(upHist, up);
-  var netDown = document.getElementById("net-down");
-  if (netDown) netDown.textContent = fmtRate(down);
-  var netUp = document.getElementById("net-up");
-  if (netUp) netUp.textContent = fmtRate(up);
-  var netIface = document.getElementById("net-iface");
-  if (netIface) netIface.textContent = primary ? primary.name : "无活动网卡";
-  renderNetTable(net);
+  if (cards.network !== false) {
+    var net = stats.net || {};
+    var primary = primaryIface(net);
+    var down = primary ? primary.rx_rate : 0;
+    var up = primary ? primary.tx_rate : 0;
+    pushHist(downHist, down);
+    pushHist(upHist, up);
+    var netDown = document.getElementById("net-down");
+    if (netDown) netDown.textContent = fmtRate(down);
+    var netUp = document.getElementById("net-up");
+    if (netUp) netUp.textContent = fmtRate(up);
+    var netIface = document.getElementById("net-iface");
+    if (netIface) netIface.textContent = primary ? primary.name : "无活动网卡";
+    var nJson = JSON.stringify(net);
+    if (nJson !== lastNetJson) { lastNetJson = nJson; renderNetTable(net); }
+  }
 
-  renderTemps(stats.temps);
-  renderInfo(host);
+  if (cards.temperature !== false) {
+    var tJson = JSON.stringify(stats.temps || {});
+    if (tJson !== lastTempJson) { lastTempJson = tJson; renderTemps(stats.temps); }
+  }
+  if (cards.info !== false) {
+    var iJson = JSON.stringify(host);
+    if (iJson !== lastInfoJson) { lastInfoJson = iJson; renderInfo(host); }
+  }
 }
 
 function pushHist(arr, v) {
@@ -355,8 +388,12 @@ function drawSpark(canvas, series, opts) {
   var dpr = window.devicePixelRatio || 1;
   var w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w || !h) return;
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
+  /* 仅实际尺寸变化时才重设 canvas 尺寸（重设会清空并重分配后备缓冲） */
+  var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
   var ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
@@ -405,13 +442,14 @@ function drawSpark(canvas, series, opts) {
 }
 
 function drawSparks() {
+  var cards = cfg.cards || {};
   var cpu = document.getElementById("cpu-spark");
-  if (cpu) {
+  if (cpu && cards.cpu !== false) {
     var a = cssVar("--accent", "#3b82f6");
     drawSpark(cpu, [{ data: cpuHist, color: a, fill: hexToRgba(a, .15) }], { max: 100 });
   }
   var net = document.getElementById("net-spark");
-  if (net) {
+  if (net && cards.network !== false) {
     var dc = cssVar("--down", "#34d399");
     var uc = cssVar("--up", "#fbbf24");
     var max = 1;

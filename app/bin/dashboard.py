@@ -26,6 +26,7 @@ import os
 import signal
 import socket
 import socketserver
+import struct
 import sys
 import threading
 import time
@@ -34,13 +35,39 @@ from http.server import ThreadingHTTPServer
 import dash_config
 import dash_http
 import dash_modules
+import dash_proc
 import dash_stats
 import fb_render
 
 
 class UnixThreadingHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    """统一网关回源监听（同一 Handler，路径带 /app/<appname> 前缀）。"""
+    """统一网关回源监听（同一 Handler，路径带 /app/<appname> 前缀）。
+
+    在 accept 时通过 SO_PEERCRED 记录对端 (pid, uid, gid)，供 Handler 校验
+    对端确为网关而非本应用自身进程伪造 X-Trim-Isadmin 头。
+    """
     daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.peers = {}
+
+    def get_request(self):
+        req, addr = super().get_request()
+        try:
+            raw = req.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                 struct.calcsize("3i"))
+            pid, uid, gid = struct.unpack("3i", raw)
+            self.peers[id(req)] = (pid, uid, gid)
+        except OSError:
+            pass
+        return req, addr
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.peers.pop(id(request), None)
 
 
 def main():
@@ -62,6 +89,8 @@ def main():
                     help="Unix Socket 路径（统一网关回源）；默认 TRIM_APPDEST/app.sock，传 none 禁用")
     ap.add_argument("--no-socket", action="store_true",
                     help="禁用 Unix Socket 监听（本地纯 TCP 调试）")
+    ap.add_argument("--allow-loopback-admin", action="store_true",
+                    help="本地开发：允许 TCP 回环直接访问管理面（fnOS 生产默认关闭）")
     args = ap.parse_args()
 
     var_dir = args.var
@@ -71,7 +100,7 @@ def main():
         pass
 
     cfg = dash_config.Config(args.config, var_dir)
-    stats = dash_stats.Stats()
+    stats = dash_stats.Stats()      # 单采集者：后台线程每 2s 推进基线并发布快照
     etc_dir = os.path.dirname(cfg.path)
     ext = dash_modules.ExtModules(var_dir, etc_dir)
     ext.preinstall(here)
@@ -83,6 +112,8 @@ def main():
     dash_http.Handler.etc_dir = etc_dir
     dash_http.Handler.ext = ext
     dash_http.Handler.http_port = args.port
+    # 默认不把 TCP 回环当作管理员：本地开发需显式 --allow-loopback-admin 或设置管理密码
+    dash_http.Handler.allow_loopback_admin = bool(args.allow_loopback_admin)
 
     app_name = os.environ.get("TRIM_APPNAME", "neon-dashboard")
     # 网关前缀：cmd/main 统一注入（TRIM_GATEWAY_PREFIX）；未注入时按官方文档
@@ -102,6 +133,10 @@ def main():
 
     def _ensure_chrome_task():
         var_dir = var_dir_for_chrome   # 与 dash_http.var_dir 严格同源（args.var）
+        cfgd = cfg.get()
+        if not cfgd.get("fb_enabled") or not os.path.exists("/dev/fb0"):
+            fb_render.write_boot_state(var_dir, "idle", 0)
+            return
         fb_render.write_boot_state(var_dir, "probe", 0)
         try:
             chrome = fb_render.find_chrome()
@@ -133,8 +168,26 @@ def main():
                 unix_server = UnixThreadingHTTPServer(sock_path, dash_http.Handler)
                 unix_server.daemon_threads = True
                 unix_server.gateway_prefix = gateway_prefix
-                # 网关进程与应用用户可能不同，遵循官方示例放开读写
-                os.chmod(sock_path, 0o666)
+                # 收敛为 0660（而非 0666）：优先归属网关组，否则仅属主可读写
+                gw_group = os.environ.get("TRIM_GATEWAY_GROUP", "")
+                grp = None
+                for gname in ([gw_group] if gw_group else []) + \
+                        ["trim", "nginx", "www-data", "http", "caddy"]:
+                    try:
+                        import grp as _grp
+                        grp = _grp.getgrnam(gname)
+                        break
+                    except KeyError:
+                        continue
+                if grp is not None:
+                    try:
+                        os.chown(sock_path, -1, grp.gr_gid)
+                    except OSError:
+                        pass
+                try:
+                    os.chmod(sock_path, 0o660 if grp is not None else 0o600)
+                except OSError:
+                    pass
                 threading.Thread(target=unix_server.serve_forever,
                                  kwargs={"poll_interval": 0.5}, daemon=True).start()
                 print("[fnos-dashboard] gateway socket: %s (prefix %s)"
@@ -170,7 +223,7 @@ def main():
                 print("[fnos-dashboard] fb 看门狗异常：%r" % e, flush=True)
     threading.Thread(target=_watchdog, daemon=True).start()
 
-    # 渲染进程看门狗：fb_enabled 且 /dev/fb0 存在时，fb_render 死掉自动拉起
+    # 渲染进程看门狗：fb_enabled 且 /dev/fb0 存在时，本实例渲染进程不在就自动拉起
     def _fb_liveness():
         while True:
             time.sleep(15)
@@ -178,20 +231,8 @@ def main():
                 cfgd = cfg.get()
                 if not cfgd.get("fb_enabled") or not os.path.exists("/dev/fb0"):
                     continue
-                alive = False
-                try:
-                    for name in os.listdir("/proc"):
-                        if not name.isdigit():
-                            continue
-                        try:
-                            with open("/proc/%s/cmdline" % name, "rb") as fh:
-                                if b"fb_render.py" in fh.read():
-                                    alive = True
-                                    break
-                        except OSError:
-                            continue
-                except OSError:
-                    pass
+                alive = bool(dash_proc.owned_pids(
+                    var_dir, "fb", dash_http.fb_bin_path()))
                 if not alive:
                     print("[fnos-dashboard] fb_render 不在运行，自动拉起",
                           flush=True)

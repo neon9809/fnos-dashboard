@@ -135,8 +135,14 @@ var PAGE_DEFAULT_PAYLOAD = {
   weather: null
 };
 var pagePayloads = {};   // 各页当前编辑中的 payload
+var renderTimer = null;
 var DEMO_WEATHER_JSON = {
   provider: "qweather", city: "北京",
+  current: { temp: 26, code: 1, text: "晴", humidity: 40 },
+  daily: [
+    { date: "2026-12-17", code: 1, text: "多云", max: 27, min: 18 },
+    { date: "2026-12-18", code: 3, text: "阴", max: 25, min: 17 }
+  ],
   hourly: [
     { time: "14:00", temp: 26, text: "晴", humidity: 40, pop: 0 },
     { time: "15:00", temp: 27, text: "多云", humidity: 42, pop: 0 },

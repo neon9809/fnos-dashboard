@@ -58,14 +58,28 @@ def _num(v):
         return None
 
 
+def _first_num(d, *keys):
+    """按键存在性取第一个可解析数值（保留合法 0，区分缺失/None）。"""
+    for k in keys:
+        if k in d and d[k] is not None:
+            n = _num(d[k])
+            if n is not None:
+                return n
+    return None
+
+
+def _ts_to_sec(v):
+    """时间戳归一到秒（兼容秒 / 毫秒）；0/空返回 None。"""
+    n = _num(v)
+    if n is None or n <= 0:
+        return None
+    return n / 1000.0 if n > 1e11 else n
+
+
 def _fmt_reset(v):
-    try:
-        ts = int(v)
-    except (TypeError, ValueError):
+    ts = _ts_to_sec(v)
+    if ts is None:
         return ""
-    if ts <= 0:
-        return ""
-    ts = ts / 1000.0 if ts > 1e11 else float(ts)
     return time.strftime("%m-%d %H:%M", time.localtime(ts))
 
 
@@ -107,15 +121,14 @@ def get_payload(config: dict) -> dict:
             pct = round(float(pct), 1) if pct is not None else None
         except (TypeError, ValueError):
             pct = None
-        resets_at = _fmt_reset(item.get("nextResetTime")
-                               or item.get("next_reset_time"))
-        try:
-            reset_ms = float(item.get("nextResetTime") or 0)
-        except (TypeError, ValueError):
-            reset_ms = 0
-        remain_s = max(0, int(reset_ms / 1000.0 - time.time())) if reset_ms else 0
+        reset_raw = item.get("nextResetTime")
+        if reset_raw is None:
+            reset_raw = item.get("next_reset_time")
+        resets_at = _fmt_reset(reset_raw)
+        reset_sec = _ts_to_sec(reset_raw)
+        remain_s = max(0, int(reset_sec - time.time())) if reset_sec else 0
         usage_total = _num(item.get("usage"))
-        used = _num(item.get("currentValue") or item.get("current_value"))
+        used = _first_num(item, "currentValue", "current_value")
         remaining = _num(item.get("remaining"))
 
         if itype in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
@@ -123,7 +136,7 @@ def get_payload(config: dict) -> dict:
             name = "5 小时窗口" if unit == 3 else \
                 "周窗口" if unit == 6 else "窗口（unit=%s）" % unit
             detail = ("%g / %g" % (used, usage_total)
-                      if used is not None and usage_total else None)
+                      if used is not None and usage_total is not None else None)
             if pct is None and used is not None and usage_total:
                 pct = round(used / usage_total * 100, 1)
             if pct is None:

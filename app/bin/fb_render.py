@@ -21,6 +21,8 @@ import json
 import mmap
 import os
 import re
+import signal
+import socket
 import statistics
 import struct
 import sys
@@ -46,10 +48,10 @@ PALETTES = {
     "solar":    {"bg": "#1c1204", "text": "#fdf3e0", "dim": "#c9a878",
                  "accent": "#f59e0b", "warn": "#fbbf24", "danger": "#f87171",
                  "down": "#4ade80", "up": "#60a5fa"},
-    "sakura":   {"bg": "#fdf1f6", "text": "#402a35", "dim": "#a3798c",
+    "sakura":   {"bg": "#fdf1f6", "text": "#402a35", "dim": "#8c5d70",
                  "accent": "#ec4899", "warn": "#d97706", "danger": "#e11d48",
                  "down": "#10b981", "up": "#8b5cf6"},
-    "light":    {"bg": "#f1f4f9", "text": "#1e293b", "dim": "#64748b",
+    "light":    {"bg": "#f1f4f9", "text": "#1e293b", "dim": "#526077",
                  "accent": "#2563eb", "warn": "#d97706", "danger": "#dc2626",
                  "down": "#059669", "up": "#d97706"},
 }
@@ -1145,7 +1147,11 @@ def fetch_json(url, timeout=6):
 
 
 class Fetcher(threading.Thread):
-    """后台数据拉取：天气等慢接口不会阻塞渲染主循环。"""
+    """后台配置拉取：渲染主循环只需公开配置中的 fb_rotate / screen_inches。
+
+    不再轮询 /api/status 与 /api/modules —— 页面在 Chrome 内自行按配置刷新，
+    Python 侧重复拉全量状态会白白提高系统采集与扩展模组子进程频率。
+    """
 
     def __init__(self, api, interval):
         super().__init__(daemon=True)
@@ -1159,20 +1165,12 @@ class Fetcher(threading.Thread):
     def run(self):
         while True:
             try:
-                data = fetch_json(self.api + "/api/status", timeout=8)
-                self.status = data.get("stats")
+                data = fetch_json(self.api + "/api/config", timeout=8)
                 self.config = data.get("config") or {}
-                if self.config.get("modules"):
-                    try:
-                        self.modules = (fetch_json(self.api + "/api/modules",
-                                                   timeout=20)
-                                        .get("modules") or {})
-                    except Exception:
-                        pass  # 保留上一次成功的模组数据
                 self.offline = False
             except Exception:
                 self.offline = True
-            time.sleep(self.interval)
+            time.sleep(max(2.0, self.interval))
 
 
 def rotate_bgra(buf, w, h, rotate):
@@ -1194,14 +1192,16 @@ def rotate_bgra(buf, w, h, rotate):
     return bytes(out)
 
 
-def png_to_bgra(png):
+def _png_to_bgra_py(png):
     """最小 PNG 解码（8bit RGB/RGBA，filter 0-4）→ BGRA。PIL 缺失时兜底。"""
     import struct, zlib
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     pos, w, h, ctype, idat = 8, 0, 0, None, b""
     while pos < len(png):
-        ln, typ = struct.unpack(">I4s", png[pos:pos + 8]); pos += 8
-        data = png[pos:pos + ln]; pos += ln + 4
+        ln, typ = struct.unpack(">I4s", png[pos:pos + 8])
+        pos += 8
+        data = png[pos:pos + ln]
+        pos += ln + 4
         if typ == b"IHDR":
             w, h, depth, ctype = struct.unpack(">IIBB", data[:10])[:4]
             assert depth == 8 and ctype in (2, 6), "PNG %dbpp ct%d 不支持" % (depth, ctype)
@@ -1216,8 +1216,10 @@ def png_to_bgra(png):
     prev = bytearray(stride)
     p = 0
     for y in range(h):
-        f = raw[p]; p += 1
-        line = bytearray(raw[p:p + stride]); p += stride
+        f = raw[p]
+        p += 1
+        line = bytearray(raw[p:p + stride])
+        p += stride
         if f == 1:
             for i in range(bpp, stride):
                 line[i] = (line[i] + line[i - bpp]) & 255
@@ -1238,18 +1240,81 @@ def png_to_bgra(png):
                 line[i] = (line[i] + (a if (pa <= pb and pa <= pc) else (b if pb <= pc else c))) & 255
         prev = line
         for x in range(w):
-            o = (y * w + x) * 4; i = x * bpp
-            out[o] = line[i + 2]; out[o + 1] = line[i + 1]
-            out[o + 2] = line[i]; out[o + 3] = line[i + 3] if bpp == 4 else 255
+            o = (y * w + x) * 4
+            i = x * bpp
+            out[o] = line[i + 2]
+            out[o + 1] = line[i + 1]
+            out[o + 2] = line[i]
+            out[o + 3] = line[i + 3] if bpp == 4 else 255
     return bytes(out)
+
+
+def png_to_bgra(png, rotate=0):
+    """PNG → BGRA（可选按 fb 方向旋转）。优先用 Pillow 的 C 解码/旋转；
+    Pillow 缺失时回退纯 Python 实现（输出字节逐字节一致，已用测试对齐）。"""
+    try:
+        from PIL import Image
+        import io as _io
+    except ImportError:
+        Image = None
+    if Image is not None:
+        tr = getattr(Image, "Transpose", Image)
+        with Image.open(_io.BytesIO(png)) as im:
+            rgba = im.convert("RGBA")
+            if rotate == 90:
+                rgba = rgba.transpose(tr.ROTATE_90)
+            elif rotate == 180:
+                rgba = rgba.transpose(tr.ROTATE_180)
+            elif rotate == 270:
+                rgba = rgba.transpose(tr.ROTATE_270)
+            return rgba.tobytes("raw", "BGRA")
+    raw = _png_to_bgra_py(png)
+    if not rotate:
+        return raw
+    # 从 PNG 头部重新取画布 w/h（旋转前尺寸）
+    w = int.from_bytes(png[16:20], "big")
+    h = int.from_bytes(png[20:24], "big")
+    return rotate_bgra(raw, w, h, rotate)
 
 
 CHROME_CFT_VERSION = "131.0.6778.85"
 CHROME_URL = ("https://registry.npmmirror.com/-/binary/chrome-for-testing/"
               + CHROME_CFT_VERSION + "/linux64/chrome-headless-shell-linux64.zip")
 
+_CHROME_PROBE_CACHE = {}
 
-def find_chrome():
+
+def chrome_supported_arch():
+    """自动下载的 chrome-headless-shell 仅提供 linux64/win64 包。"""
+    import platform
+    m = (platform.machine() or "").lower()
+    return m in ("x86_64", "amd64", "x64")
+
+
+def probe_chrome(path):
+    """确认 Chrome 二进制不仅可执行，而且能在本机实际启动（架构/动态库匹配）。"""
+    if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        return False
+    try:
+        st = os.stat(path)
+        key = (path, st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = (path, 0, 0)
+    if key in _CHROME_PROBE_CACHE:
+        return _CHROME_PROBE_CACHE[key]
+    ok = False
+    try:
+        import subprocess
+        proc = subprocess.run([path, "--version"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=5)
+        ok = proc.returncode == 0 and bool(proc.stdout.strip())
+    except Exception:
+        ok = False
+    _CHROME_PROBE_CACHE[key] = ok
+    return ok
+
+
+def find_chrome(probe=True):
     cands = [os.environ.get("FB_CHROME")]
     var_dir = os.environ.get("TRIM_PKGVAR", "")
     if var_dir:
@@ -1263,7 +1328,8 @@ def find_chrome():
               "chromium-browser", "google-chrome")]
     for c in cands:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
+            if not probe or probe_chrome(c):
+                return c
     return None
 
 
@@ -1271,15 +1337,20 @@ def ensure_chrome(var_dir, progress=None):
     """Linux 无浏览器时从 npmmirror（国内可达）下载 chrome-headless-shell。
 
     progress: 可选回调 (stage, pct)，stage ∈ download/extract/done；
-    供启动画面与设置页展示下载进度。"""
+    供启动画面与设置页展示下载进度。
+    """
     import zipfile
     dest_dir = os.path.join(var_dir or "/tmp", "chrome")
     binp = os.path.join(dest_dir, "chrome-headless-shell-linux64",
                         "chrome-headless-shell")
-    if os.path.isfile(binp) and os.access(binp, os.X_OK):
+    if os.path.isfile(binp) and os.access(binp, os.X_OK) and probe_chrome(binp):
         if progress:
             progress("chrome-ready", 100)
         return binp
+    if not chrome_supported_arch():
+        import platform
+        raise RuntimeError("当前 CPU 架构 %s 暂无匹配的 chrome-headless-shell 预编译包"
+                           % (platform.machine() or "unknown"))
     print("[fb] 未找到 Chrome，下载 chrome-headless-shell（约 120MB，npmmirror）…",
           flush=True)
     os.makedirs(dest_dir, exist_ok=True)
@@ -1317,39 +1388,49 @@ class ChromeDriver:
     def __init__(self, chrome_bin, url, w, h, log_path):
         import subprocess
         self.transport = "ws"
-        argv = [chrome_bin, "--headless", "--remote-debugging-port=0",
-                "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-                "--hide-scrollbars", "--window-size=%d,%d" % (w, h),
-                "about:blank"]
-        errf = open(log_path, "wb")
-        self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
-                                  stdout=errf, stderr=subprocess.STDOUT)
+        self._ws_sock = None
+        self._errf = None
+        self.p = None
         self.buf = b""
         self.mid = 0
         self.session = None
         self.ws = None
-        if self.transport == "ws":
-            self._ws_connect(log_path)   # 需在 cmd 定义后调用
-            self.session = None          # page 级 socket 无需 sessionId
-            self.cmd("Page.enable")
-            self.resize(w, h)
-            self.navigate(url)
-        else:
-            r = self.wait_response(self.cmd("Target.createTarget",
-                                            {"url": "about:blank"}), 15)
-            tid = r["result"]["targetId"]
-            self.cmd("Target.attachToTarget", {"targetId": tid, "flatten": False})
-            ev = self.wait_event("Target.attachedToTarget", 15)
-            self.session = ev["params"]["sessionId"]
-            self.cmd("Page.enable", session=self.session)
-            self.resize(w, h)
-            self.navigate(url)
+        self._pending_events = []
+        argv = [chrome_bin, "--headless", "--remote-debugging-port=0",
+                "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                "--hide-scrollbars", "--window-size=%d,%d" % (w, h),
+                "about:blank"]
+        try:
+            self._errf = open(log_path, "wb")
+            self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                      stdout=self._errf, stderr=subprocess.STDOUT,
+                                      start_new_session=True)
+            if self.transport == "ws":
+                self._ws_connect(log_path)
+                self.session = None          # page 级 socket 无需 sessionId
+                self.cmd("Page.enable")
+                self.resize(w, h)
+                self.navigate(url)
+            else:
+                r = self.wait_response(self.cmd("Target.createTarget",
+                                                {"url": "about:blank"}), 15)
+                tid = r["result"]["targetId"]
+                self.cmd("Target.attachToTarget", {"targetId": tid, "flatten": False})
+                ev = self.wait_event("Target.attachedToTarget", 15)
+                self.session = ev["params"]["sessionId"]
+                self.cmd("Page.enable", session=self.session)
+                self.resize(w, h)
+                self.navigate(url)
+        except BaseException:
+            self.close()
+            raise
 
     def _ws_connect(self, log_path):
-        import socket
         deadline = time.time() + 10
         ws_url = None
         while time.time() < deadline and ws_url is None:
+            if self.p is not None and self.p.poll() is not None:
+                raise RuntimeError("chrome 进程提前退出（exit %s）" % self.p.returncode)
             try:
                 with open(log_path, "rb") as f:
                     data = f.read().decode("utf-8", "replace")
@@ -1358,7 +1439,8 @@ class ChromeDriver:
                         ws_url = line.split("DevTools listening on ws://", 1)[1].strip()
             except OSError:
                 pass
-            time.sleep(0.2)
+            if ws_url is None:
+                time.sleep(0.2)
         if not ws_url:
             raise RuntimeError("未在日志中找到 DevTools ws 地址")
         origin = ws_url.split("/devtools", 1)[0]
@@ -1391,7 +1473,10 @@ class ChromeDriver:
         self._ws_sock.sendall(req.encode())
         resp = b""
         while b"\r\n\r\n" not in resp:
-            resp += self._ws_sock.recv(4096)
+            chunk = self._ws_sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("websocket 握手被关闭")
+            resp += chunk
         assert b"101" in resp.split(b"\r\n")[0], resp[:200]
         self._ws_buf = b""
 
@@ -1410,28 +1495,74 @@ class ChromeDriver:
             b ^ mask[i % 4] for i, b in enumerate(data)))
 
     def _ws_recv_msg(self):
+        """读取一条完整文本消息；EOF/关闭帧立即抛 ConnectionError，不空转。
+
+        支持服务端分片（FIN=0 续帧）与仅服务端未掩码帧（若带掩码则解掩码）。
+        """
+        frag = bytearray()
+        frag_op = None
         while True:
             while len(self._ws_buf) < 2:
-                self._ws_buf += self._ws_sock.recv(65536)
+                chunk = self._ws_sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("CDP websocket EOF")
+                self._ws_buf += chunk
             b0, b1 = self._ws_buf[0], self._ws_buf[1]
-            ln = b1 & 0x7F; off = 2
+            fin = bool(b0 & 0x80)
+            op = b0 & 0x0F
+            masked = bool(b1 & 0x80)
+            ln = b1 & 0x7F
+            off = 2
             if ln == 126:
                 while len(self._ws_buf) < 4:
-                    self._ws_buf += self._ws_sock.recv(65536)
-                ln = struct.unpack(">H", self._ws_buf[2:4])[0]; off = 4
+                    chunk = self._ws_sock.recv(65536)
+                    if not chunk:
+                        raise ConnectionError("CDP websocket EOF")
+                    self._ws_buf += chunk
+                ln = struct.unpack(">H", self._ws_buf[2:4])[0]
+                off = 4
             elif ln == 127:
                 while len(self._ws_buf) < 10:
-                    self._ws_buf += self._ws_sock.recv(65536)
-                ln = struct.unpack(">Q", self._ws_buf[2:10])[0]; off = 10
-            while len(self._ws_buf) < off + ln:
-                self._ws_buf += self._ws_sock.recv(65536)
-            payload = self._ws_buf[off:off + ln]
-            self._ws_buf = self._ws_buf[off + ln:]
-            if (b0 & 0x0F) == 1:
-                return json.loads(payload.decode("utf-8", "replace"))
-            # ping/pong/其他控制帧忽略
-            if (b0 & 0x0F) == 9:
-                self._ws_sock.sendall(struct.pack(">BB", 0x8A, 0) + payload)
+                    chunk = self._ws_sock.recv(65536)
+                    if not chunk:
+                        raise ConnectionError("CDP websocket EOF")
+                    self._ws_buf += chunk
+                ln = struct.unpack(">Q", self._ws_buf[2:10])[0]
+                off = 10
+            if masked:
+                off += 4
+            need = off + ln
+            while len(self._ws_buf) < need:
+                chunk = self._ws_sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("CDP websocket EOF")
+                self._ws_buf += chunk
+            if masked:
+                mkey = self._ws_buf[off - 4:off]
+                raw = self._ws_buf[off:need]
+                payload = bytes(b ^ mkey[i % 4] for i, b in enumerate(raw))
+            else:
+                payload = self._ws_buf[off:need]
+            self._ws_buf = self._ws_buf[need:]
+            if op == 8:                 # close
+                raise ConnectionError("CDP websocket closed by peer")
+            if op == 9:                 # ping → pong
+                self._ws_sock.sendall(struct.pack(">BB", 0x8A, len(payload)) + payload)
+                continue
+            if op == 10:                # pong
+                continue
+            if op in (1, 2):
+                frag = bytearray(payload)
+                frag_op = op
+            elif op == 0:
+                frag.extend(payload)
+            else:
+                continue
+            if fin:
+                if frag_op == 1:
+                    return json.loads(bytes(frag).decode("utf-8", "replace"))
+                frag = bytearray()
+                frag_op = None
 
     def cmd(self, method, params=None, session=None):
         self.mid += 1
@@ -1459,50 +1590,76 @@ class ChromeDriver:
         return json.loads(line.decode("utf-8", "replace"))
 
     def wait_response(self, mid, timeout=15):
-        return self._wait(lambda m: m.get("id") == mid and "result" in m, timeout)
+        return self._wait(lambda m: m.get("id") == mid, timeout)
 
     def wait_event(self, method, timeout=15):
+        for i, ev in enumerate(self._pending_events):
+            if ev.get("method") == method:
+                return self._pending_events.pop(i)
         return self._wait(lambda m: m.get("method") == method, timeout)
 
     def _wait(self, pred, timeout):
-        import select
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            m = self.read_msg()
+        """按剩余超时等待匹配消息；EOF 与 CDP 错误响应立即上抛。"""
+        deadline = time.time() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise RuntimeError("CDP 等待超时")
+            if self.transport == "ws" and self._ws_sock is not None:
+                try:
+                    self._ws_sock.settimeout(remaining)
+                except OSError:
+                    pass
+            try:
+                m = self.read_msg()
+            except (socket.timeout, TimeoutError):
+                raise RuntimeError("CDP 等待超时")
+            if "id" in m and "error" in m and "method" not in m:
+                # 同 id 的错误响应也要交回调用方确认；其余错误直接抛
+                if not pred(m):
+                    raise RuntimeError("CDP 错误：%s" % (m.get("error") or ""))
             if pred(m):
                 return m
-        raise RuntimeError("CDP 等待超时")
+            if "method" in m:
+                if len(self._pending_events) >= 64:
+                    self._pending_events.pop(0)
+                self._pending_events.append(m)
 
     def navigate(self, url):
         mid = self.cmd("Page.navigate", {"url": url}, session=self.session)
         deadline = time.time() + 20
-        while time.time() < deadline:
-            m = self.read_msg()
-            if m.get("id") == mid:
-                if "errorText" in m.get("result", {}):
-                    raise RuntimeError(m["result"]["errorText"])
-            elif m.get("method") == "Page.loadEventFired":
-                time.sleep(0.4)
-                return
-        raise RuntimeError("页面加载超时")
+        resp = self._wait(lambda m: m.get("id") == mid, max(0.1, deadline - time.time()))
+        if "error" in resp:
+            raise RuntimeError("Page.navigate 失败：%s" % (resp.get("error") or ""))
+        res = resp.get("result") or {}
+        if res.get("errorText"):
+            raise RuntimeError(res["errorText"])
+        try:
+            self.wait_event("Page.loadEventFired", max(0.5, deadline - time.time()))
+        except Exception:
+            pass
+        time.sleep(0.4)
 
     def wait_ready(self, timeout=20):
+        """先发查询、后读匹配响应。空闲通道也能收到第一条查询；
+        通道 EOF/错误响应/超时按剩余时间传播，不阻塞在无关消息上。"""
         deadline = time.time() + timeout
-        expr = ("window.__fbReady ? (window.__fbReady()?1:0) : 0")
-        while time.time() < deadline:
-            m = self.read_msg()
+        expr = "window.__fbReady ? (window.__fbReady()?1:0) : 0"
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise RuntimeError("页面就绪超时")
             mid = self.cmd("Runtime.evaluate",
                            {"expression": expr, "returnByValue": True},
                            session=self.session)
-            while True:
-                m2 = self.read_msg()
-                if m2.get("id") == mid:
-                    v = m2.get("result", {}).get("result", {}).get("value")
-                    if v == 1:
-                        return True
-                    break
-            time.sleep(0.3)
-        raise RuntimeError("页面就绪超时")
+            m = self._wait(lambda m: m.get("id") == mid,
+                           min(2.0, max(0.05, deadline - time.time())))
+            if "error" in m:
+                raise RuntimeError("Runtime.evaluate 失败：%s" % (m.get("error") or ""))
+            v = m.get("result", {}).get("result", {}).get("value")
+            if v == 1:
+                return True
+            time.sleep(min(0.3, max(0.0, deadline - time.time())))
 
     def resize(self, w, h):
         self.cmd("Emulation.setDeviceMetricsOverride",
@@ -1513,20 +1670,63 @@ class ChromeDriver:
     def screenshot(self):
         mid = self.cmd("Page.captureScreenshot", {"format": "png"}, session=self.session)
         r = self.wait_response(mid, 15)
-        import base64
+        if "error" in r:
+            raise RuntimeError("截屏失败：%s" % (r.get("error") or ""))
         return base64.b64decode(r["result"]["data"])
 
     def close(self):
+        """关闭 ws / 日志，并回收整个浏览器进程组（含渲染/GPU 子进程）。"""
         try:
-            self.p.terminate()
+            if self._ws_sock is not None:
+                self._ws_sock.close()
         except Exception:
             pass
+        self._ws_sock = None
+        if self.p is not None:
+            pid = self.p.pid
+            try:
+                pgid = os.getpgid(pid)
+                if pgid == pid and pgid != os.getpgid(0):
+                    os.killpg(pgid, signal.SIGTERM)
+                else:
+                    self.p.terminate()
+            except ProcessLookupError:
+                pass
+            except Exception:
+                try:
+                    self.p.terminate()
+                except Exception:
+                    pass
+            try:
+                self.p.wait(timeout=3)
+            except Exception:
+                try:
+                    pgid = os.getpgid(pid)
+                    if pgid == pid and pgid != os.getpgid(0):
+                        os.killpg(pgid, signal.SIGKILL)
+                    else:
+                        self.p.kill()
+                except Exception:
+                    pass
+                try:
+                    self.p.wait(timeout=1)
+                except Exception:
+                    pass
+        try:
+            if self._errf is not None:
+                self._errf.close()
+        except Exception:
+            pass
+        self._errf = None
 
 
-def chrome_loop(fb, driver, fetcher, W, H):
+def chrome_loop(fb, driver, fetcher, W, H, var_dir=None):
     rotate = 0
     canvas_w, canvas_h = W, H
     last = None
+    first_frame = True
+    last_stream_ts = 0.0
+    pid = os.getpid()
     while True:
         now = time.time()
         cfg = fetcher.config or {}
@@ -1540,10 +1740,18 @@ def chrome_loop(fb, driver, fetcher, W, H):
         if driver.p.poll() is not None:
             raise RuntimeError("chrome 进程退出")
         png = driver.screenshot()
-        frame = rotate_bgra(png_to_bgra(png), canvas_w, canvas_h, rotate)
+        frame = png_to_bgra(png, rotate=rotate)
         if frame != last:
             fb.blit(frame)
             last = frame
+            if first_frame or now - last_stream_ts >= 5.0:
+                stage = "first-frame" if first_frame else "streaming"
+                first_frame = False
+                last_stream_ts = now
+                write_boot_state_file(var_dir or "/tmp", {
+                    "stage": stage, "pct": 100, "error": "",
+                    "pid": pid, "ts": now,
+                })
         time.sleep(max(0.2, 1.0 - (time.time() - now)))
 
 
@@ -1603,6 +1811,21 @@ def main():
     time.sleep(0.5)
 
     var_dir = os.environ.get("TRIM_PKGVAR", "/tmp")
+    renderer_pid = os.getpid()
+    write_boot_state_file(var_dir, {
+        "stage": "starting", "pct": 0, "error": "",
+        "pid": renderer_pid, "ts": time.time(),
+    })
+    if not chrome_supported_arch():
+        import platform
+        msg = "当前 CPU 架构 %s 暂无匹配的 chrome-headless-shell 预编译包" \
+            % (platform.machine() or "unknown")
+        write_boot_state_file(var_dir, {
+            "stage": "error", "pct": 0, "error": msg,
+            "pid": renderer_pid, "ts": time.time(),
+        })
+        print("[fb] %s" % msg, flush=True)
+        return
 
     # Chrome 在 → 立即 HTML 渲染；不在 → 等（下载进度由主程序线程写
     # boot_state.json，设置页显示进度条）。若主程序没在下载（状态长时间
@@ -1648,9 +1871,12 @@ def main():
             driver = ChromeDriver(chrome_bin, "%s/fb" % args.api, W, H,
                                   log_path)
             driver.wait_ready(30)
-            write_boot_state(var_dir, "ready", 100)
+            write_boot_state_file(var_dir, {
+                "stage": "ready", "pct": 100, "error": "",
+                "pid": renderer_pid, "ts": time.time(),
+            })
             print("[fb] HTML 渲染管线就绪：%s" % chrome_bin, flush=True)
-            chrome_loop(fb, driver, fetcher, W, H)
+            chrome_loop(fb, driver, fetcher, W, H, var_dir=var_dir)
         except Exception as e:
             print("[fb] chrome 管线异常：%r" % e, flush=True)
             try:
@@ -1658,7 +1884,11 @@ def main():
                     driver.close()
             except Exception:
                 pass
-            write_boot_state(var_dir, "error", 0, str(e)[:100])
+            driver = None
+            write_boot_state_file(var_dir, {
+                "stage": "error", "pct": 0, "error": str(e)[:100],
+                "pid": renderer_pid, "ts": time.time(),
+            })
             # 附带 chrome 自身 stderr 尾部（缺库/崩溃原因都在里面）
             try:
                 with open(log_path, "rb") as fh:

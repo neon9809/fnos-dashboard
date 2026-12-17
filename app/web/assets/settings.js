@@ -40,7 +40,9 @@ var QWEATHER_INDICES = [
 ];
 
 var state = null;   // 可编辑配置副本
+var stateLoaded = false;
 var previewTimer = null;
+var fbInfo = null;
 
 function api(method, url, body, raw) {
   var opts = { method: method };
@@ -232,10 +234,15 @@ function renderChromeBoot() {
     if (st === "error") {
       line = "失败：" + (d.boot && d.boot.error ? esc(d.boot.error) : "未知原因")
         + "（修复后重启应用重试）";
-    } else if (st === "ready") {
-      line = "渲染内核就绪，显示器运行中";
+    } else if (st === "ready" && d.renderer) {
+      line = "渲染内核就绪，显示器运行中"
+        + (d.frame_age != null ? "（最近出帧 " + Number(d.frame_age).toFixed(0) + "s 前）" : "");
     } else if (st === "chrome-ready") {
       line = "渲染内核就绪 ✓";
+    } else if (st === "idle") {
+      line = "显示器未启用（不下载渲染内核）";
+    } else if (st === "chromeless") {
+      line = "未找到可用的渲染内核";
     } else if (st === "download") {
       line = "正在下载渲染内核 " + (d.boot.pct || 0) + "%（约 120MB，仅首次）";
       bar = '<div style="height:8px;border-radius:4px;background:var(--brd);margin-top:6px;overflow:hidden">'
@@ -244,15 +251,16 @@ function renderChromeBoot() {
       line = "正在解压渲染内核…";
     } else if (st === "probe") {
       line = "正在检查渲染内核…";
+    } else if (st === "starting" || st === "stopped") {
+      line = d.renderer ? "渲染管线启动中…" : "渲染进程未运行";
     } else if (d.renderer) {
       line = "渲染进程运行中";
     } else {
       line = "正在准备渲染内核…（约 120MB，仅首次启动时下载）";
     }
     el.innerHTML = line + bar;
-    /* 只要还没到终态（就绪/运行中）就持续刷新——此前 pending 态不轮询，
-       页面若在状态写入前加载就会永远停在「待初始化」 */
-    if (!(st === "ready" || st === "chrome-ready" || d.renderer))
+    if (!(st === "ready" || st === "chrome-ready" || st === "idle" ||
+          st === "error" || st === "unsupported"))
       setTimeout(renderChromeBoot, 1500);
   }).catch(function () { el.innerHTML = "状态读取失败。"; });
 }
@@ -315,19 +323,31 @@ function renderExtModules() {
       tCb.type = "checkbox";
       tCb.checked = !!m.enabled;
       tCb.addEventListener("change", function () {
-        // 保留已输入未保存的配置（先填 Key 再点启用开关时不能丢失）
+        // 单项接口：不触发整页 save()，不提交其他未保存修改；仍带上本模组已输入配置
         var prev = state.ext_modules[m.id] || {};
         var conf = (prev.config && Object.keys(prev.config).length)
           ? prev.config : (m.config || {});
-        if (!tCb.checked) {
-          state.ext_modules[m.id] = { enabled: false, config: conf };
-          save();
-          return;
+        function doToggle(on) {
+          api("POST", "api/ext/enable", { id: m.id, enabled: on, config: conf })
+            .then(function (r) {
+              if (r.config) {
+                state.ext_modules = r.config.ext_modules || {};
+                state.theme = r.config.theme;
+                state.accent = r.config.accent;
+              } else {
+                state.ext_modules[m.id] = { enabled: on, config: conf };
+              }
+              m.enabled = on;
+              toast((on ? "已启用 " : "已停用 ") + m.id, true);
+            }).catch(function (e) {
+              tCb.checked = !on;
+              toast("切换失败：" + e.message, false);
+            });
         }
+        if (!tCb.checked) { doToggle(false); return; }
         riskConfirm().then(function (yes) {
           if (!yes) { tCb.checked = false; return; }
-          state.ext_modules[m.id] = { enabled: true, config: conf };
-          save();
+          doToggle(true);
         });
       });
       toggleRow.appendChild(tSpan);
@@ -375,7 +395,14 @@ function renderExtModules() {
       del.textContent = "卸载";
       del.addEventListener("click", function () {
         if (!confirm("卸载模组 " + m.id + "？")) return;
-        api("POST", "api/ext/uninstall", { id: m.id }).then(function () {
+        api("POST", "api/ext/uninstall", { id: m.id }).then(function (r) {
+          // 以服务端状态替换本地配置，避免之后保存把已删 ID/旧配置重新提交
+          if (r.config) {
+            state.ext_modules = r.config.ext_modules || {};
+            delete state.ext_modules[m.id];
+          } else {
+            delete state.ext_modules[m.id];
+          }
           toast("已卸载 " + m.id, true);
           renderExtModules();
         }).catch(function (e) { toast("卸载失败：" + e.message, false); });
@@ -449,6 +476,7 @@ function renderKeys() {
 
 /* ---------------- 保存 ---------------- */
 function save() {
+  if (!stateLoaded || !state) return;
   var btn = document.getElementById("btn-save");
   var st = document.getElementById("save-state");
   btn.disabled = true;
@@ -473,7 +501,14 @@ function save() {
     qweather_indices: state.qweather_indices,
     ext_modules: state.ext_modules,
     album_mode: state.album_mode || "filler"
-  }).then(function () {
+  }).then(function (r) {
+    // 以服务端脱敏后的配置为准，避免前端继续持有明文/过期模组状态
+    if (r && r.config) {
+      state = JSON.parse(JSON.stringify(r.config));
+      document.getElementById("set-qkey").value = state.qweather_key ? QWEATHER_MASK : "";
+      bindBuiltinMods();
+      renderExtModules();
+    }
     st.className = "ok";
     st.textContent = "已保存，约 2 秒内同步到显示屏";
     toast("已同步到显示屏", true);
@@ -488,7 +523,16 @@ function save() {
 }
 
 /* ---------------- 预览 ---------------- */
+function previewEnabled() {
+  return document.visibilityState !== "hidden" && fbInfo && fbInfo.exists
+    && document.getElementById("preview-auto").checked;
+}
 function refreshPreview() {
+  if (!fbInfo || !fbInfo.exists) {
+    document.getElementById("fb-preview").classList.add("hidden");
+    document.getElementById("preview-placeholder").classList.remove("hidden");
+    return;
+  }
   var img = document.getElementById("fb-preview");
   var ph = document.getElementById("preview-placeholder");
   img.src = "api/fb/dump.png?t=" + Date.now();
@@ -498,8 +542,11 @@ function refreshPreview() {
 
 function restartPreviewTimer() {
   clearInterval(previewTimer);
-  if (document.getElementById("preview-auto").checked) {
-    previewTimer = setInterval(refreshPreview, 3000);
+  previewTimer = null;
+  if (previewEnabled()) {
+    previewTimer = setInterval(function () {
+      if (previewEnabled()) refreshPreview();
+    }, 3000);
   }
 }
 
@@ -569,6 +616,10 @@ function bindUI() {
     var f = this.files[0];
     this.value = "";
     if (!f) return;
+    if (f.size > 64 * 1024 * 1024) {
+      toast("安装失败：模组包超过 64MB 上限", false);
+      return;
+    }
     f.arrayBuffer().then(function (buf) {
       return installExt(new Uint8Array(buf), f.name);
     }).then(function (installed) {
@@ -593,6 +644,10 @@ function bindUI() {
     var f = this.files[0];
     this.value = "";
     if (!f) return;
+    if (f.size > 10 * 1024 * 1024) {
+      toast("上传失败：图片超过 10MB 上限", false);
+      return;
+    }
     var ext = (f.name.split(".").pop() || "").toLowerCase();
     f.arrayBuffer().then(function (buf) {
       return api("POST", "api/photos/upload?ext=" + encodeURIComponent(ext),
@@ -618,8 +673,11 @@ function bindUI() {
 }
 
 function boot() {
+  document.getElementById("btn-save").disabled = true;
   api("GET", "api/settings").then(function (data) {
     state = JSON.parse(JSON.stringify(data.config));
+    stateLoaded = true;
+    document.getElementById("btn-save").disabled = false;
     renderThemes();
     renderSwatches();
     renderCards();
@@ -640,12 +698,23 @@ function boot() {
   });
 
   api("GET", "api/fb/info").then(function (data) {
-    renderFbInfo(data.fb);
+    fbInfo = data.fb;
+    renderFbInfo(fbInfo);
+    restartPreviewTimer();
+  }).catch(function () { fbInfo = null; });
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") {
+      clearInterval(previewTimer);
+      previewTimer = null;
+    } else {
+      restartPreviewTimer();
+      if (previewEnabled()) refreshPreview();
+    }
   });
 
   bindUI();
-  refreshPreview();
-  restartPreviewTimer();
+  if (previewEnabled()) refreshPreview();
 }
 
 boot();

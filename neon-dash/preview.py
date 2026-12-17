@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """neon-dash 模组开发预览器 —— 在本地实时模拟显示器渲染效果（无需真机）。
 
-与 fb_render.py 共用同一套 Renderer/画布/主题代码，预览即实机效果。
+与 fb_render.py 共用同一套 Renderer/画布/主题代码，用于快速调试模组输出；
+注意预览按单页 page_ext 绘制，真机按 windows/layout 拼半卡且由 Chrome 页面排版，
+预览画面不能替代实体屏截图验收。
 
 用法：
   python3 neon-dash/preview.py            # http://127.0.0.1:8188
@@ -83,7 +85,7 @@ def _calendar_payload():
             week = []
     if week:
         weeks.append(week + [None] * (7 - len(week)))
-    wd = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[first_wd]
+    wd = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[today.weekday()]
     return {"year": today.year, "month": today.month, "day": today.day,
             "weekday": wd, "weeks": weeks}
 
@@ -91,6 +93,12 @@ def _calendar_payload():
 DEMO_WEATHER = {
     "provider": "qweather",
     "city": "北京",
+    "current": {"temp": 26, "code": 1, "text": "晴", "humidity": 40},
+    "daily": [
+        {"date": "2026-12-17", "code": 1, "text": "多云", "max": 27, "min": 18},
+        {"date": "2026-12-18", "code": 3, "text": "阴", "max": 25, "min": 17},
+        {"date": "2026-12-19", "code": 61, "text": "小雨", "max": 22, "min": 15},
+    ],
     "hourly": [
         {"time": "14:00", "temp": 26, "text": "晴", "humidity": 40, "pop": 0},
         {"time": "15:00", "temp": 27, "text": "多云", "humidity": 42, "pop": 0},
@@ -197,7 +205,7 @@ def render_page(req):
     payload_out, err = None, ""
     page_name = ""
     if page == "system":
-        r.page_system(DEMO_STATS, pal)
+        r.page_system_v2(pal, DEMO_STATS, {}, now)
     elif page == "calendar":
         r.page_calendar(_calendar_payload(), pal, False)
         page_name = "日历"
@@ -221,6 +229,20 @@ def render_page(req):
             payload_out = {"title": "渲染错误", "error": err}
         if not isinstance(payload_out, dict):
             payload_out = {"title": "渲染错误", "error": "payload 不是 dict"}
+        if payload_out.get("windows") and not payload_out.get("lines") \
+                and not payload_out.get("bars"):
+            # Plan 类模组（windows schema）转换为预览可绘制的行/条，贴近实机半卡内容
+            preview = dict(payload_out)
+            wins = [w for w in payload_out["windows"][:8] if isinstance(w, dict)]
+            preview["lines"] = [
+                [str(w.get("label", "")), "%s%%" % w.get("pct")
+                 if isinstance(w.get("pct"), (int, float)) else "--"]
+                for w in wins]
+            preview["bars"] = [
+                [str(w.get("label", "")), w.get("pct")]
+                for w in wins
+                if isinstance(w.get("pct"), (int, float))][:4]
+            payload_out = preview
         r.page_ext(payload_out, pal)
         page_name = str(payload_out.get("title") or "自定义模组")[:16]
 

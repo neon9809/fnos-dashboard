@@ -1,7 +1,7 @@
 {
   "id": "volc-plan",
   "name": "火山方舟 Plan 用量",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "neon",
   "desc": "火山方舟 Coding/Agent Plan 用量监控（官方接口 V4 签名）：5 小时 / 周 / 月窗口、双套餐同凭据并行查询、重置时间",
   "entry": "mod.py",

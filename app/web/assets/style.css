@@ -46,7 +46,7 @@ body[data-theme="solar"] {
 body[data-theme="sakura"] {
   --bg1: #fdf1f6; --bg2: #f9dcea;
   --card: #ffffff; --card-brd: rgba(236, 72, 153, .14);
-  --text: #402a35; --dim: #a3798c;
+  --text: #402a35; --dim: #8c5d70;
   --accent: #ec4899; --accent-soft: rgba(236, 72, 153, .12);
   --down: #10b981; --up: #8b5cf6;
   --warn: #d97706; --danger: #e11d48;
@@ -54,7 +54,7 @@ body[data-theme="sakura"] {
 body[data-theme="light"] {
   --bg1: #f1f4f9; --bg2: #e6ebf4;
   --card: #ffffff; --card-brd: rgba(30, 60, 120, .10);
-  --text: #1e293b; --dim: #64748b;
+  --text: #1e293b; --dim: #526077;
   --accent: #2563eb; --accent-soft: rgba(37, 99, 235, .10);
   --down: #059669; --up: #d97706;
   --warn: #d97706; --danger: #dc2626;
@@ -131,6 +131,7 @@ body {
 .bar {
   height: 10px; border-radius: 999px; overflow: hidden;
   background: var(--accent-soft); margin-top: 12px;
+  display: flex;
 }
 .bar-fill {
   height: 100%; width: 0; border-radius: 999px;

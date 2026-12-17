@@ -2,10 +2,12 @@
 # -*- coding: utf-8 -*-
 """fnOS 状态监视 —— 系统状态采集器。
 
-差分计算：CPU / 网络速率需跨请求保持上次采样（从 dashboard.py 拆出）。
+单一采集者模型：CPU / 网络 / 磁盘 IO 的差分基线只在 collect_once() 中推进，
+HTTP 请求只读完整快照，多客户端（Web 面板、实体屏、fb_render）互不改变采样窗口。
 """
 
 import glob
+import json
 import os
 import re
 import socket
@@ -16,22 +18,40 @@ REAL_FS = {
     "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs",
     "ntfs", "ntfs3", "vfat", "exfat", "jfs",
 }
-PRIORITY_CHIPS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "x86_pkg_temp")
+PRIORITY_CHIPS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "x86_pkg_temp",
+                  "cpu-thermal", "soc_thermal", "cpu_thermal_zone")
 PHYS_IFACE_RE = re.compile(r"^(eth|ens|enp|eno|em|enx|wl|ww|wlan)")
 
 
+def _cpu_totals(nums):
+    """返回 (total, idle)。Linux 的 guest/guest_nice 已计入 user/nice，不重复累加。"""
+    if len(nums) < 4:
+        return 0, 0
+    total = sum(nums[:8])          # user nice system idle iowait irq softirq steal
+    idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+    return total, idle
+
+
 class Stats:
-    def __init__(self):
-        self._lock = threading.Lock()
+    def __init__(self, start_collector=True, interval=2.0):
+        self._lock = threading.RLock()
+        self._collect_lock = threading.Lock()
         self._cpu_last = None            # (total, idle)
         self._core_last = {}             # idx -> (total, idle)
         self._net_last = {}              # name -> (rx, tx, monotonic)
         self._io_last = None             # (monotonic, disk -> (rsec, wsec))
+        self._snapshot = None
+        self._generation = 0
+        self._stop = threading.Event()
+        self._thread = None
         self._host = self._read_host()
         self._cpu_model = self._read_cpu_model()
+        if start_collector:
+            self.collect_once()
+            self.start_collector(interval)
 
     # ---- /proc 解析 ----
-    def _cpu(self):
+    def _cpu(self, now=None):
         total = None
         cores = {}
         freqs = []          # 每核当前频率 MHz（取不到为 0）
@@ -52,23 +72,32 @@ class Stats:
                     freqs.append(cur_mhz)
         except (OSError, ValueError):
             pass
-        if not freqs:
-            # cpufreq 兑底（单位 kHz）
+        # ARM 等平台 /proc/cpuinfo 有 processor 但无 cpu MHz：逐核回退 cpufreq
+        if not freqs or not any(f > 0 for f in freqs):
             freqs = []
             for i in range(256):
-                try:
-                    with open("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq"
-                              % i, "r") as f:
-                        freqs.append(int(f.read().strip()) / 1000.0)
-                except (OSError, ValueError):
+                mhz = 0.0
+                for fn in ("scaling_cur_freq", "cpuinfo_cur_freq"):
+                    try:
+                        with open("/sys/devices/system/cpu/cpu%d/cpufreq/%s"
+                                  % (i, fn), "r") as f:
+                            mhz = int(f.read().strip()) / 1000.0
+                        break
+                    except (OSError, ValueError):
+                        continue
+                if mhz <= 0 and i >= max(1, len(cores)):
                     break
+                freqs.append(mhz)
         try:
             with open("/proc/stat", "r") as f:
                 for line in f:
                     parts = line.split()
                     if not parts or not parts[0].startswith("cpu"):
                         continue
-                    nums = [int(x) for x in parts[1:]]
+                    try:
+                        nums = [int(x) for x in parts[1:]]
+                    except ValueError:
+                        continue
                     if parts[0] == "cpu":
                         total = nums
                     elif re.fullmatch(r"cpu\d+", parts[0]):
@@ -79,26 +108,23 @@ class Stats:
             return {"usage": 0.0, "cores": [], "core_count": len(cores),
                     "load": [0.0, 0.0, 0.0]}
 
-        idle = total[3] + total[4]
-        tot = sum(total)
+        tot, idle = _cpu_totals(total)
         usage = 0.0
         core_usage = []
-        with self._lock:
-            if self._cpu_last:
-                d_tot = tot - self._cpu_last[0]
-                if d_tot > 0:
-                    usage = (1.0 - (idle - self._cpu_last[1]) / d_tot) * 100.0
-            self._cpu_last = (tot, idle)
-            for idx in sorted(cores):
-                nums = cores[idx]
-                ci, ct = nums[3] + nums[4], sum(nums)
-                prev = self._core_last.get(idx)
-                if prev and (ct - prev[0]) > 0:
-                    u = (1.0 - (ci - prev[1]) / (ct - prev[0])) * 100.0
-                else:
-                    u = 0.0
-                core_usage.append(round(min(100.0, max(0.0, u)), 1))
-                self._core_last[idx] = (ct, ci)
+        if self._cpu_last:
+            d_tot = tot - self._cpu_last[0]
+            if d_tot > 0:
+                usage = (1.0 - (idle - self._cpu_last[1]) / d_tot) * 100.0
+        self._cpu_last = (tot, idle)
+        for idx in sorted(cores):
+            ci, ct = _cpu_totals(cores[idx])
+            prev = self._core_last.get(idx)
+            if prev and (ct - prev[0]) > 0:
+                u = (1.0 - (ci - prev[1]) / (ct - prev[0])) * 100.0
+            else:
+                u = 0.0
+            core_usage.append(round(min(100.0, max(0.0, u)), 1))
+            self._core_last[idx] = (ct, ci)
         usage = round(min(100.0, max(0.0, usage)), 1)
 
         load = [0.0, 0.0, 0.0]
@@ -111,31 +137,9 @@ class Stats:
             "usage": usage,
             "cores": core_usage,
             "core_count": len(cores),
-            "freqs": [round(f, 0) for f in freqs[:len(cores)]] or None,
-            "core_temps": self._core_temps(),
+            "freqs": [round(f, 0) for f in freqs[:len(cores)]] if freqs and any(freqs) else None,
             "load": load,
         }
-
-    def _core_temps(self):
-        """每核温度：coretemp 类 hwmon 的「Core N」标签映射核号。"""
-        out = {}
-        for inp in sorted(glob.glob("/sys/class/hwmon/hwmon*/temp*_input")):
-            try:
-                lab = inp.replace("_input", "_label")
-                if not os.path.exists(lab):
-                    continue
-                with open(lab, "r") as f:
-                    label = f.read().strip()
-                m = re.fullmatch(r"Core\s+(\d+)", label, re.I)
-                if not m:
-                    continue
-                with open(inp, "r") as f:
-                    t = int(f.read().strip()) / 1000.0
-                if -40.0 < t < 150.0:
-                    out[int(m.group(1))] = round(t, 1)
-            except (OSError, ValueError):
-                continue
-        return out
 
     def _memory(self):
         mi = {}
@@ -212,9 +216,9 @@ class Stats:
                                   d["mount"]))
         return disks
 
-    def _net(self):
+    def _net(self, now=None):
         ifaces = []
-        now = time.monotonic()
+        now = time.monotonic() if now is None else now
         try:
             with open("/proc/net/dev", "r") as f:
                 lines = f.read().splitlines()[2:]
@@ -235,12 +239,11 @@ class Stats:
             except ValueError:
                 continue
             rx_rate = tx_rate = 0.0
-            with self._lock:
-                prev = self._net_last.get(name)
-                self._net_last[name] = (rx, tx, now)
+            prev = self._net_last.get(name)
             if prev and (now - prev[2]) > 0:
                 rx_rate = max(0.0, (rx - prev[0]) / (now - prev[2]))
                 tx_rate = max(0.0, (tx - prev[1]) / (now - prev[2]))
+            self._net_last[name] = (rx, tx, now)
             total = rx + tx
             keep = bool(PHYS_IFACE_RE.match(name)) or total > 0 or rx_rate + tx_rate > 0
             if keep:
@@ -259,9 +262,9 @@ class Stats:
                       if not i["name"].startswith(("veth", "br-", "docker", "virbr"))]
         return {"ifaces": ifaces[:8]}
 
-    def _disk_io(self):
+    def _disk_io(self, now=None):
         """整盘读写速率（/proc/diskstats 差分，扇区×512 字节）。"""
-        now = time.monotonic()
+        now = time.monotonic() if now is None else now
         cur = {}
         try:
             with open("/proc/diskstats", "r") as f:
@@ -282,9 +285,8 @@ class Stats:
         except (OSError, ValueError):
             pass
         out = {}
-        with self._lock:
-            prev = self._io_last
-            self._io_last = (now, cur)
+        prev = self._io_last
+        self._io_last = (now, cur)
         if prev and now > prev[0]:
             dt = now - prev[0]
             for name, (r, w) in cur.items():
@@ -298,8 +300,10 @@ class Stats:
                 "total_read_bps": round(sum(v["read_bps"] for _, v in rows), 1),
                 "total_write_bps": round(sum(v["write_bps"] for _, v in rows), 1)}
 
-    def _temps(self):
+    def _read_hwmon(self):
+        """单次扫描 hwmon / thermal_zone，同时派生传感器列表与每核温度。"""
         temps = []
+        core_temps = {}
         for inp in sorted(glob.glob("/sys/class/hwmon/hwmon*/temp*_input")):
             try:
                 with open(inp, "r") as f:
@@ -310,20 +314,21 @@ class Stats:
                 continue
             chip = ""
             name_file = os.path.join(os.path.dirname(inp), "name")
-            if os.path.exists(name_file):
-                try:
-                    with open(name_file, "r") as f:
-                        chip = f.read().strip()
-                except OSError:
-                    pass
+            try:
+                with open(name_file, "r") as f:
+                    chip = f.read().strip()
+            except OSError:
+                pass
             label = chip
             lab_file = inp.replace("_input", "_label")
-            if os.path.exists(lab_file):
-                try:
-                    with open(lab_file, "r") as f:
-                        label = f.read().strip() or chip
-                except OSError:
-                    pass
+            try:
+                with open(lab_file, "r") as f:
+                    label = f.read().strip() or chip
+            except OSError:
+                pass
+            m = re.fullmatch(r"Core\s+(\d+)", label or "", re.I)
+            if m and chip in PRIORITY_CHIPS:
+                core_temps[int(m.group(1))] = round(c, 1)
             temps.append({"label": label or "sensor", "chip": chip,
                           "celsius": round(c, 1)})
         if not temps:
@@ -336,13 +341,11 @@ class Stats:
                 if not (-40.0 < c < 150.0):
                     continue
                 typ = os.path.basename(tz)
-                tf = os.path.join(tz, "type")
-                if os.path.exists(tf):
-                    try:
-                        with open(tf, "r") as f:
-                            typ = f.read().strip() or typ
-                    except OSError:
-                        pass
+                try:
+                    with open(os.path.join(tz, "type"), "r") as f:
+                        typ = f.read().strip() or typ
+                except OSError:
+                    pass
                 temps.append({"label": typ, "chip": typ, "celsius": round(c, 1)})
         # 去重：同名传感器（双路 CPU 同名 Core）追加序号后缀，避免列表重名
         label_n = {}
@@ -361,8 +364,17 @@ class Stats:
         def prio(t):
             return (0 if t["chip"] in PRIORITY_CHIPS else 1, t["label"])
         uniq.sort(key=prio)
-        cpu_temp = uniq[0]["celsius"] if uniq else None
-        return {"sensors": uniq[:8], "cpu_temp": cpu_temp}
+        # CPU 温度只认 CPU 传感器芯片，缺失时保留 None（未知），不用 NVMe/网卡温度冒充
+        cpu_rows = [t for t in uniq if t["chip"] in PRIORITY_CHIPS]
+        pkg_rows = [t for t in cpu_rows
+                    if re.search(r"package|tctl|tdie|^cpu|soc", t["label"], re.I)]
+        cpu_temp = (pkg_rows[0] if pkg_rows else (cpu_rows[0] if cpu_rows else None))
+        temps_out = {"sensors": uniq[:8],
+                     "cpu_temp": cpu_temp["celsius"] if cpu_temp else None}
+        return temps_out, core_temps
+
+    def _temps(self):
+        return self._read_hwmon()[0]
 
     @staticmethod
     def _read_host():
@@ -406,24 +418,76 @@ class Stats:
             return 0
         return sum(1 for name in names if name.isdigit())
 
+    def collect_once(self, now=None):
+        """由单一采集者调用：推进差分基线并原子发布完整快照。"""
+        now = time.monotonic() if now is None else now
+        with self._collect_lock:
+            cpu = self._cpu(now)
+            temps, core_temps = self._read_hwmon()
+            cpu["core_temps"] = core_temps
+            try:
+                with open("/proc/uptime", "r") as f:
+                    uptime = float(f.read().split()[0])
+            except (OSError, ValueError, IndexError):
+                uptime = 0
+            host = dict(self._host)
+            host["cpu_model"] = self._cpu_model
+            host["procs"] = self._procs()
+            host["uptime"] = uptime
+            snap = {
+                "ts": time.time(),
+                "host": host,
+                "cpu": cpu,
+                "memory": self._memory(),
+                "disks": self._disks(),
+                "disk_io": self._disk_io(now),
+                "net": self._net(now),
+                "temps": temps,
+            }
+            with self._lock:
+                self._snapshot = snap
+                self._generation += 1
+        return snap
+
+    @property
+    def generation(self):
+        with self._lock:
+            return self._generation
+
+    def _sample_once(self, now=None):
+        return self.collect_once(now=now)
+
+    def start_collector(self, interval=2.0):
+        """启动唯一后台采集线程；重复调用幂等。"""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._run_collector, args=(interval,),
+                name="ndash-stats", daemon=True)
+            self._thread.start()
+
+    def stop_collector(self):
+        self._stop.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=3.0)
+
+    def _run_collector(self, interval):
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            try:
+                self.collect_once(now=t0)
+            except Exception:
+                pass
+            elapsed = time.monotonic() - t0
+            self._stop.wait(max(0.2, interval - elapsed))
+
     def snapshot(self):
-        cpu = self._cpu()
-        try:
-            with open("/proc/uptime", "r") as f:
-                uptime = float(f.read().split()[0])
-        except (OSError, ValueError, IndexError):
-            uptime = 0
-        host = dict(self._host)
-        host["cpu_model"] = self._cpu_model
-        host["procs"] = self._procs()
-        host["uptime"] = uptime
-        return {
-            "ts": time.time(),
-            "host": host,
-            "cpu": cpu,
-            "memory": self._memory(),
-            "disks": self._disks(),
-            "disk_io": self._disk_io(),
-            "net": self._net(),
-            "temps": self._temps(),
-        }
+        """只读快照：已有快照时直接返回，绝不推进差分基线；首次无快照时同步采集一次。"""
+        with self._lock:
+            snap = self._snapshot
+        if snap is None:
+            snap = self.collect_once()
+        return json.loads(json.dumps(snap))

@@ -216,8 +216,14 @@ body {
 
 @media (max-width: 900px) {
   .layout { flex-direction: column; }
-  .pane-left { width: 100%; height: auto; position: static; }
+  .pane-left { width: 100%; min-width: 0; height: auto; position: static; }
   .pane-right { padding: 16px; }
+}
+@media (max-width: 420px) {
+  .pane-left { min-width: 0; }
+  .tabs button { font-size: 12.5px; padding: 8px 2px; }
+  .field { flex-wrap: wrap; }
+  .text-input { min-width: 120px; }
 }
 
 .sub-field { margin-left: 0; padding-left: 10px; border-left: 2px solid var(--card-brd); }

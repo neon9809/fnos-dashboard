@@ -47,10 +47,10 @@ def _parse_iso(ts):
 
 
 def _pct(used, limit):
-    try:
-        return round(float(used) / float(limit) * 100, 1) if float(limit) else 0.0
-    except (TypeError, ValueError):
-        return 0.0
+    u, l = _num(used), _num(limit)
+    if u is None or l is None or l == 0:
+        return None      # 缺分母/缺已用量 → 未知，不能显示成 0%
+    return round(u / l * 100, 1)
 
 
 def _num(v):
@@ -117,8 +117,9 @@ def get_payload(config: dict) -> dict:
         "title": title,
         "subtitle": "更新 %s" % time.strftime("%H:%M"),
         "windows": windows,
-        "lines": [[w["label"], "%.1f%%" % w["pct"]] for w in windows],
-        "bars": [[w["label"], w["pct"]] for w in windows],
+        "lines": [[w["label"], ("%.1f%%" % w["pct"]) if w["pct"] is not None else "--"]
+                  for w in windows],
+        "bars": [[w["label"], w["pct"]] for w in windows if w["pct"] is not None],
         "text": " · ".join(extras),
         "source": "official",
     }

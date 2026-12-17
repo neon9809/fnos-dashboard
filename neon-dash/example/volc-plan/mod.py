@@ -101,14 +101,11 @@ def _ts_to_sec(ts):
     return ts / 1000.0 if ts > 1e11 else ts
 
 
-def _fmt_reset(ts_ms):
-    try:
-        ts = int(ts_ms)
-    except (TypeError, ValueError):
+def _fmt_reset(ts):
+    """重置时间戳 → 本地时间串。秒/毫秒经同一 _ts_to_sec 只归一一次。"""
+    ts = _ts_to_sec(ts)
+    if not ts:
         return ""
-    if ts <= 0:
-        return ""
-    ts = ts / 1000.0 if ts > 1e11 else float(ts)
     return time.strftime("%m-%d %H:%M", time.localtime(ts))
 
 
@@ -127,8 +124,9 @@ def _section(result, plan, prefix):
             pct = round(float(q.get("Percent") or 0), 1)
             lines.append([prefix + name, "%.1f%%" % pct])
             bars.append([prefix + name, pct])
-            ts = _ts_to_sec(q.get("ResetTimestamp"))
-            r = _fmt_reset((q.get("ResetTimestamp") or 0) * 1000)
+            raw_ts = q.get("ResetTimestamp")
+            ts = _ts_to_sec(raw_ts)
+            r = _fmt_reset(raw_ts)
             if r:
                 resets.append("%s %s" % ((prefix + name).split("窗口")[0], r))
             windows.append({"label": prefix + name, "pct": pct,

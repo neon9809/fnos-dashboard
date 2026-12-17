@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """fnOS 状态监视 —— 可选模组层。
 
-- 内置模组：日历 / 天气（Open-Meteo 免费源 + 和风天气）
-- 扩展模组（.neon-dash）：安装 / ed25519 签名验证 / 加载执行
+- 内置模组：日历 / 天气（Open-Meteo 免费源 + 和风天气，统一 current/daily 模型）
+- 扩展模组（.neon-dash）：安装 / ed25519 签名验证 / 独立子进程加载执行
 - WMO_TEXT / WMO_EN 为 Open-Meteo 天气码正本，fb_render.py 亦从此导入
 """
 
@@ -33,7 +33,7 @@ WEEKDAY_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周�
 
 WMO_TEXT = {
     0: "晴", 1: "多云", 2: "局部多云", 3: "阴", 45: "雾", 48: "雾凇",
-    51: "小毛雨", 53: "毛雨", 55: "大毛雨", 61: "小雨", 63: "中雨", 65: "大雨",
+    51: "毛毛雨", 53: "毛毛雨", 55: "浓毛毛雨", 61: "小雨", 63: "中雨", 65: "大雨",
     66: "冻雨", 67: "强冻雨", 71: "小雪", 73: "中雪", 75: "大雪", 77: "霰",
     80: "阵雨", 81: "中阵雨", 82: "强阵雨", 85: "小阵雪", 86: "大阵雪",
     95: "雷阵雨", 96: "雷雨伴冰雹", 99: "强雷雨伴冰雹",
@@ -43,6 +43,25 @@ WMO_EN = {0: "SUNNY", 1: "M.CLD", 2: "P.CLD", 3: "CLOUDY", 45: "FOG", 48: "FOG",
           66: "SLEET", 67: "SLEET", 71: "SNOW", 73: "SNOW", 75: "SNOW", 77: "SNOW",
           80: "SHWR", 81: "SHWR", 82: "SHWR", 85: "SNOW", 86: "SNOW",
           95: "STORM", 96: "STORM", 99: "STORM"}
+
+# 和风天气文字 → Open-Meteo WMO 码（供双后端图标复用，未知返回 None）
+_QW_TEXT_WMO = (
+    (("雷",), 95), (("冰雹",), 96), (("暴雨", "大雨"), 65),
+    (("中雨",), 63), (("小雨", "阵雨", "雨"), 61), (("雪",), 73),
+    (("雾", "霾"), 45), (("阴",), 3), (("多云",), 2), (("晴",), 0),
+)
+
+
+def _num_or_none(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        s = str(v).strip()
+        return float(s) if s else None
+    except (TypeError, ValueError):
+        return None
 
 
 def calendar_payload():
@@ -67,14 +86,20 @@ def calendar_payload():
     }
 
 
+def _weather_key(cfg):
+    return json.dumps({k: cfg.get(k) for k in (
+        "weather_provider", "qweather_host", "qweather_key",
+        "weather_location", "qweather_indices", "weather_city")},
+        sort_keys=True, ensure_ascii=False)
+
+
 class ModuleCache:
-    """天气 30 分钟内存缓存，失败时保留上次数据。"""
+    """天气 30 分钟缓存：键与结果一起发布；同键请求单飞合并，跨配置互不污染。"""
 
     def __init__(self):
-        self._weather = {}
-        self._weather_at = 0.0
-        self._weather_key = ""
-        self._geo = {}           # 城市名 -> (ts, location_str, name)
+        self._cache = {}           # key -> (fetched_monotonic, payload)
+        self._inflight = {}        # key -> threading.Event
+        self._geo = {}             # (host, city) -> (ts, location_str, name)
         self._lock = threading.Lock()
 
     @staticmethod
@@ -99,26 +124,49 @@ class ModuleCache:
         return json.loads(raw.decode("utf-8", "replace"))
 
     def weather(self, cfg):
-        """cfg 为全量配置；30 分钟缓存，配置变更立即刷新。"""
-        key = json.dumps({k: cfg.get(k) for k in (
-            "weather_provider", "qweather_host", "qweather_key",
-            "weather_location", "qweather_indices", "weather_city")},
-            sort_keys=True, ensure_ascii=False)
+        """cfg 为全量配置；30 分钟缓存，配置变更立即刷新且只回填对应键。"""
+        key = _weather_key(cfg)
+        now = time.monotonic()
         with self._lock:
-            now = time.time()
-            if key == self._weather_key and self._weather \
-                    and now - self._weather_at < 1800:
-                return self._weather
-            self._weather_key = key
-        provider = cfg.get("weather_provider")
-        if provider == "qweather" and cfg.get("qweather_key"):
-            payload = self._qweather(cfg)
-        else:
-            payload = self._open_meteo(cfg, now)
-        with self._lock:
-            self._weather = payload
-            self._weather_at = now
-        return payload
+            hit = self._cache.get(key)
+            if hit and now - hit[0] < 1800:
+                return json.loads(json.dumps(hit[1]))
+            ev = self._inflight.get(key)
+            if ev is None:
+                ev = threading.Event()
+                self._inflight[key] = ev
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            ev.wait(timeout=20)
+            with self._lock:
+                hit = self._cache.get(key)
+                if hit:
+                    return json.loads(json.dumps(hit[1]))
+            return {"provider": cfg.get("weather_provider") or "open-meteo",
+                    "city": cfg.get("weather_city") or "", "current": {},
+                    "daily": [], "fetched_at": time.time(),
+                    "error": "天气获取超时"}
+        try:
+            prev = hit[1] if hit else None
+            provider = cfg.get("weather_provider")
+            if provider == "qweather" and cfg.get("qweather_key"):
+                payload = self._qweather(cfg)
+            else:
+                payload = self._open_meteo(cfg, time.time())
+            if payload.get("error") and prev and not prev.get("error"):
+                old = json.loads(json.dumps(prev))
+                old["stale"] = True
+                old["error"] = payload.get("error", "")
+                payload = old
+            with self._lock:
+                self._cache[key] = (time.monotonic(), payload)
+            return payload
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+                ev.set()
 
     # ---- Open-Meteo（免密钥回退源）----
     def _open_meteo(self, cfg, now):
@@ -148,10 +196,12 @@ class ModuleCache:
                 "current": {
                     "temp": (data.get("current") or {}).get("temperature_2m"),
                     "code": (data.get("current") or {}).get("weather_code"),
+                    "text": WMO_TEXT.get((data.get("current") or {}).get("weather_code"), ""),
                 },
                 "daily": [
                     {"date": (daily.get("time") or [""])[i],
                      "code": (daily.get("weather_code") or [0])[i],
+                     "text": WMO_TEXT.get((daily.get("weather_code") or [0])[i], ""),
                      "max": (daily.get("temperature_2m_max") or [None])[i],
                      "min": (daily.get("temperature_2m_min") or [None])[i]}
                     for i in range(min(5, len(daily.get("time") or [])))
@@ -160,11 +210,6 @@ class ModuleCache:
                 "error": "",
             }
         except Exception as e:
-            with self._lock:
-                if self._weather and not self._weather.get("error"):
-                    old = dict(self._weather)
-                    old["error"] = str(e)[:120]
-                    return old
             return {"provider": "open-meteo", "city": city, "current": {},
                     "daily": [], "fetched_at": now, "error": str(e)[:120]}
 
@@ -184,13 +229,15 @@ class ModuleCache:
             if loc.isdigit():
                 return loc, cfg.get("weather_city") or loc
         city = cfg.get("weather_city") or "北京"
+        host = cfg.get("qweather_host") or "devapi.qweather.com"
+        gkey = (host, city)
         with self._lock:
-            cached = self._geo.get(city)
+            cached = self._geo.get(gkey)
             if cached and time.time() - cached[0] < 86400:
                 return cached[1], cached[2]
         data = self._http_json(
-            "https://geoapi.qweather.com/v2/city/lookup?%s" % urllib.parse.urlencode(
-                {"location": city, "number": 1, "lang": "zh"}),
+            "https://%s/v2/city/lookup?%s" % (host, urllib.parse.urlencode(
+                {"location": city, "number": 1, "lang": "zh"})),
             headers={"X-QW-Api-Key": qkey})
         if str(data.get("code")) != "200" or not data.get("location"):
             raise ValueError("GeoAPI 查询失败：%s" % data.get("code"))
@@ -198,7 +245,7 @@ class ModuleCache:
         loc_str = "%s,%s" % (hit.get("lon"), hit.get("lat"))
         name = hit.get("name", city)
         with self._lock:
-            self._geo[city] = (time.time(), loc_str, name)
+            self._geo[gkey] = (time.time(), loc_str, name)
         return loc_str, name
 
     def _qweather_hourly(self, cfg, qkey, loc_str):
@@ -235,30 +282,45 @@ class ModuleCache:
                 text = h.get("text", "")
                 hum = h.get("humidity")
                 pop = h.get("pop")
-            if not isinstance(temp, (int, float)):
-                try:
-                    temp = float(temp)
-                except (TypeError, ValueError):
-                    continue
+            temp = _num_or_none(temp)
+            if temp is None:
+                continue
             try:
                 hh = _dt.datetime.fromisoformat(
                     t.replace("Z", "+00:00")).strftime("%H:%M")
             except ValueError:
                 hh = t[11:16] if len(t) >= 16 else t
-            try:
-                hum = int(round(float(hum) * (100 if float(hum) <= 1 else 1)))
-            except (TypeError, ValueError):
-                hum = None
-            try:
-                pop = int(round(float(pop) * (100 if float(pop) <= 1 else 1)))
-            except (TypeError, ValueError):
-                pop = None
-            out.append({"time": hh, "temp": int(temp), "text": text,
-                        "humidity": hum, "pop": pop})
+            hum_f = _num_or_none(hum)
+            hum = int(round(hum_f * (100 if hum_f is not None and hum_f <= 1 else 1))) \
+                if hum_f is not None else None
+            pop_f = _num_or_none(pop)
+            pop = int(round(pop_f * (100 if pop_f is not None and pop_f <= 1 else 1))) \
+                if pop_f is not None else None
+            out.append({"time": hh, "temp": round(temp, 1), "text": text[:20],
+                        "humidity": hum, "pop": pop, "fxTime": t})
             if len(out) >= 6:
                 break
         if not out:
             raise ValueError("小时预报为空")
+        return out
+
+    def _qweather_daily(self, cfg, qkey, loc_str):
+        """拉取 3 天预报（部分免费订阅无权限时返回空列表，由小时数据推导）。"""
+        host = cfg.get("qweather_host") or "devapi.qweather.com"
+        data = self._http_json(
+            "https://%s/v7/weather/3d?%s" % (host, urllib.parse.urlencode(
+                {"location": loc_str, "lang": "zh"})),
+            headers={"X-QW-Api-Key": qkey})
+        if str(data.get("code")) != "200":
+            return []
+        out = []
+        for d in (data.get("daily") or [])[:5]:
+            text = (d.get("textDay") or d.get("textNight") or "")[:20]
+            code = next((c for keys, c in _QW_TEXT_WMO
+                         if any(k in text for k in keys)), None)
+            out.append({"date": d.get("fxDate", ""), "code": code, "text": text,
+                        "max": _num_or_none(d.get("tempMax")),
+                        "min": _num_or_none(d.get("tempMin"))})
         return out
 
     def _qweather_indices(self, cfg, qkey, loc_str):
@@ -270,10 +332,29 @@ class ModuleCache:
             headers={"X-QW-Api-Key": qkey})
         if str(data.get("code")) != "200":
             raise ValueError("指数接口失败：%s" % data.get("code"))
-        return [{"type": d.get("type"), "name": d.get("name", ""),
-                 "level": d.get("level", ""), "category": d.get("category", ""),
-                 "text": (d.get("text") or "")[:80]}
+        return [{"type": str(d.get("type", ""))[:8], "name": str(d.get("name", ""))[:20],
+                 "level": str(d.get("level", ""))[:20],
+                 "category": str(d.get("category", ""))[:30],
+                 "text": str(d.get("text") or "")[:80]}
                 for d in (data.get("daily") or [])][:6]
+
+    @staticmethod
+    def _derive_daily_from_hourly(hourly):
+        by_day = {}
+        for h in hourly:
+            fx = h.get("fxTime") or ""
+            day = fx[:10] if len(fx) >= 10 else ""
+            if not day:
+                continue
+            slot = by_day.setdefault(day, [])
+            if isinstance(h.get("temp"), (int, float)):
+                slot.append(h["temp"])
+        out = []
+        for day, vals in by_day.items():
+            if vals:
+                out.append({"date": day, "code": None,
+                            "text": "", "max": max(vals), "min": min(vals)})
+        return out
 
     def _qweather(self, cfg):
         city = cfg.get("weather_city") or "北京"
@@ -282,25 +363,38 @@ class ModuleCache:
             if not qkey:
                 raise ValueError("未配置和风天气 API Key")
             loc_str, name = self._qweather_loc(cfg, qkey)
-            # 逐小时与生活指数并行拉取，避免 /api/modules 串行阻塞过久
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            # 逐小时 / 逐天 / 生活指数并行拉取
+            with ThreadPoolExecutor(max_workers=3) as pool:
                 fh = pool.submit(self._qweather_hourly, cfg, qkey, loc_str)
+                fd = pool.submit(self._qweather_daily, cfg, qkey, loc_str)
                 fi = pool.submit(self._qweather_indices, cfg, qkey, loc_str)
                 hourly = fh.result()
+                try:
+                    daily = fd.result()
+                except Exception:
+                    daily = []
                 try:
                     indices = fi.result()
                 except Exception:
                     indices = []
-            return {"provider": "qweather", "city": name, "hourly": hourly,
-                    "indices": indices, "error": "", "fetched_at": time.time()}
+            if not daily:
+                daily = self._derive_daily_from_hourly(hourly)
+            cur_text = hourly[0]["text"] if hourly else ""
+            cur_code = next((c for keys, c in _QW_TEXT_WMO
+                             if any(k in cur_text for k in keys)), None)
+            current = {
+                "temp": hourly[0]["temp"] if hourly else None,
+                "text": cur_text,
+                "code": cur_code,
+                "humidity": hourly[0].get("humidity") if hourly else None,
+            }
+            return {"provider": "qweather", "city": name,
+                    "current": current, "daily": daily,
+                    "hourly": hourly, "indices": indices,
+                    "error": "", "fetched_at": time.time()}
         except Exception as e:
-            with self._lock:
-                if self._weather and not self._weather.get("error") \
-                        and self._weather.get("provider") == "qweather":
-                    old = dict(self._weather)
-                    old["error"] = str(e)[:120]
-                    return old
-            return {"provider": "qweather", "city": city, "hourly": [],
+            return {"provider": "qweather", "city": city,
+                    "current": {}, "daily": [], "hourly": [],
                     "indices": [], "error": str(e)[:120], "fetched_at": time.time()}
 
 
@@ -329,15 +423,80 @@ BUILTIN_TRUSTED = [
 OFFICIAL_PLAN_IDS = ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan")
 
 
+def _clean_str(v, limit=40):
+    return str(v if v is not None else "")[:limit]
+
+
+def normalize_ext_payload(data, mod_id):
+    """输出契约规范化：嵌套数值强制收敛为数值或 None，字符串截断。"""
+    if not isinstance(data, dict):
+        return {"title": mod_id, "error": "模组返回格式无效"}
+    out = {}
+    for k in ("title", "subtitle", "error", "layout"):
+        if k in data:
+            out[k] = _clean_str(data[k], 80)
+    if out.get("layout") not in ("half", "full", None, ""):
+        out.pop("layout", None)
+    if "windows" in data:
+        wins = []
+        if isinstance(data["windows"], list):
+            for w in data["windows"][:8]:
+                if not isinstance(w, dict):
+                    continue
+                pct = _num_or_none(w.get("pct"))
+                if pct is not None:
+                    pct = round(min(100.0, max(0.0, pct)), 1)
+                wins.append({
+                    "label": _clean_str(w.get("label"), 24),
+                    "pct": pct,
+                    "reset": _clean_str(w.get("reset"), 32),
+                    "detail": _clean_str(w.get("detail"), 60),
+                })
+        out["windows"] = wins
+    if "bars" in data:
+        bars = []
+        if isinstance(data["bars"], list):
+            for b in data["bars"][:4]:
+                if not isinstance(b, dict):
+                    continue
+                val = _num_or_none(b.get("value", b.get("pct")))
+                bars.append({
+                    "label": _clean_str(b.get("label"), 24),
+                    "value": min(100.0, max(0.0, val)) if val is not None else None,
+                    "text": _clean_str(b.get("text"), 40),
+                })
+        out["bars"] = bars
+    if "lines" in data:
+        lines = data["lines"]
+        if isinstance(lines, list):
+            out["lines"] = [_clean_str(x, 80) for x in lines[:8]]
+    return out
+
+
 class ExtModules:
     """var/modules/<id>/ 目录形式管理，安装时完成签名验证。"""
+
+    MAX_PKG_BYTES = 64 * 1024 * 1024
 
     def __init__(self, var_dir, etc_dir):
         self.root = os.path.join(var_dir, "modules")
         self.etc_dir = etc_dir
-        self._payload = {}       # id -> (ts, payload)
+        self._payload = {}       # (mod_id, gen, conf_fp) -> (ts, payload)
+        self._last_good = {}     # (mod_id, conf_fp) -> payload
+        self._inflight = {}      # key -> threading.Event
+        self._gen = {}           # mod_id -> int（安装/卸载代次）
         self._payload_ttl = 30
         self._lock = threading.Lock()
+        self._sem = threading.BoundedSemaphore(4)   # 限制并发模组子进程数
+        self._id_locks = {}
+
+    def _id_lock(self, mod_id):
+        with self._lock:
+            lk = self._id_locks.get(mod_id)
+            if lk is None:
+                lk = threading.Lock()
+                self._id_locks[mod_id] = lk
+            return lk
 
     def _mod_dir(self, mod_id):
         if not _ID_RE.fullmatch(mod_id):
@@ -351,6 +510,8 @@ class ExtModules:
         except OSError:
             ids = []
         for mid in ids:
+            if not _ID_RE.fullmatch(mid):
+                continue
             mdir = os.path.join(self.root, mid)
             manifest_path = os.path.join(mdir, "manifest.json")
             if not os.path.isfile(manifest_path):
@@ -376,6 +537,9 @@ class ExtModules:
                         "verify": verify})
         return out
 
+    def installed_ids(self):
+        return {m["id"] for m in self.list()}
+
     def install(self, data, filename):
         """安装 .neon-dash（zip bytes）。返回 manifest dict。"""
         if not filename or not filename.endswith(".neon-dash"):
@@ -384,27 +548,34 @@ class ExtModules:
             zf = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile:
             raise ValueError("无效的 zip 包")
-        names = zf.namelist()
-        if "manifest.json" not in names:
-            raise ValueError("缺少 manifest.json")
-        entries = []
+        # 先在目录层校验解压总量与条目数，避免先把 zip 炸弹读进内存
         total = 0
-        for n in names:
-            if n.endswith("/"):
+        files = 0
+        for info in zf.infolist():
+            if info.is_dir():
                 continue
-            c = zf.read(n)
-            total += len(c)
-            if total > 64 * 1024 * 1024:
-                raise ValueError("包解压总量超过 64MB（疑似 zip 炸弹）")
-            entries.append((n, c))
+            files += 1
+            total += info.file_size
+            if files > 512 or total > self.MAX_PKG_BYTES:
+                raise ValueError("包解压总量超过 64MB 或条目过多（疑似 zip 炸弹）")
+        entries = []
+        for info in zf.infolist():
+            n = info.filename
+            if info.is_dir() or n.endswith("/"):
+                continue
+            parts = n.replace("\\", "/").split("/")
+            if "__pycache__" in parts or n.endswith((".pyc", ".pyo")):
+                continue
+            entries.append((n, zf.read(info)))
+        if "manifest.json" not in dict(entries):
+            raise ValueError("缺少 manifest.json")
         manifest = {}
-        for n, c in entries:
-            if n == "manifest.json":
-                try:
-                    manifest = json.loads(c.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    raise ValueError("manifest.json 解析失败")
-                break
+        try:
+            manifest = json.loads(dict(entries)["manifest.json"].decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("manifest.json 解析失败")
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest.json 应为对象")
         mod_id = str(manifest.get("id", ""))
         if not _ID_RE.fullmatch(mod_id):
             raise ValueError("manifest.id 非法（限 a-z0-9_-，≤32 字符）")
@@ -412,9 +583,13 @@ class ExtModules:
             raise ValueError("缺少入口文件 %r" % manifest.get("entry"))
 
         # 签名验证：invalid 直接拒绝（防篡改）；unsigned/untrusted 警示放行
-        sig_entry = dict(entries).get("signature.json")
-        trusted = self.keys()  # 内置信任 + 用户信任列表
+        entry_map = dict(entries)
+        sig_entry = entry_map.get("signature.json")
+        trusted = self.keys()
         payload = [(n, c) for n, c in entries if n != "signature.json"]
+        sig_digest = hashlib.sha256(
+            json.dumps(json.loads(sig_entry.decode("utf-8")), sort_keys=True)
+            .encode("utf-8")).hexdigest() if sig_entry is not None else ""
         if sig_entry is not None:
             try:
                 sig_obj = json.loads(sig_entry.decode("utf-8"))
@@ -427,59 +602,144 @@ class ExtModules:
         else:
             status, info = "unsigned", {}
 
-        # 防路径穿越解压
-        mdir = self._mod_dir(mod_id)
-        tmp = mdir + ".tmp"
-        shutil.rmtree(tmp, ignore_errors=True)
-        os.makedirs(tmp, exist_ok=True)
-        for n, c in payload:
-            dest = os.path.realpath(os.path.join(tmp, n))
-            if dest != os.path.realpath(tmp) and \
-                    not dest.startswith(os.path.realpath(tmp) + os.sep):
+        pkg_digest = neon_crypto.payload_digest(payload)
+        with self._id_lock(mod_id):
+            mdir = self._mod_dir(mod_id)
+            os.makedirs(self.root, exist_ok=True)
+            suffix = "%d.%d" % (os.getpid(), threading.get_ident())
+            tmp = "%s.tmp.%s" % (mdir, suffix)
+            bak = "%s.bak.%s" % (mdir, suffix)
+            shutil.rmtree(tmp, ignore_errors=True)
+            os.makedirs(tmp, exist_ok=False)
+            swapped = False
+            try:
+                tmp_real = os.path.realpath(tmp)
+                for n, c in payload:
+                    dest = os.path.realpath(os.path.join(tmp, n))
+                    if dest == tmp_real or not dest.startswith(tmp_real + os.sep):
+                        raise ValueError("包内路径非法：%r" % n)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    with open(dest, "wb") as f:
+                        f.write(c)
+                with open(os.path.join(tmp, ".verify.json"), "w", encoding="utf-8") as f:
+                    json.dump({"status": status, "at": time.time(),
+                               "pkg_digest": pkg_digest, "sig_digest": sig_digest,
+                               **info}, f, ensure_ascii=False)
+                if os.path.isdir(mdir):
+                    os.replace(mdir, bak)
+                    swapped = True
+                os.replace(tmp, mdir)
+            except BaseException:
                 shutil.rmtree(tmp, ignore_errors=True)
-                raise ValueError("包内路径非法：%r" % n)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "wb") as f:
-                f.write(c)
-        with open(os.path.join(tmp, ".verify.json"), "w", encoding="utf-8") as f:
-            json.dump({"status": status, "at": time.time(), **info},
-                      f, ensure_ascii=False)
-        shutil.rmtree(mdir, ignore_errors=True)
-        os.replace(tmp, mdir)
+                if swapped and not os.path.exists(mdir) and os.path.exists(bak):
+                    os.replace(bak, mdir)
+                raise
+            shutil.rmtree(bak, ignore_errors=True)
+            with self._lock:
+                self._gen[mod_id] = self._gen.get(mod_id, 0) + 1
+                self._payload = {k: v for k, v in self._payload.items()
+                                 if k[0] != mod_id}
+                self._last_good = {k: v for k, v in self._last_good.items()
+                                   if k[0] != mod_id}
         manifest["_verify"] = {"status": status, **info}
         return manifest
 
     def uninstall(self, mod_id):
+        """原子移除模组目录：先改名到隔离区，配置落盘失败可回滚。返回回滚令牌。"""
         mdir = self._mod_dir(mod_id)
-        if not os.path.isdir(mdir):
-            raise ValueError("模组未安装")
-        shutil.rmtree(mdir)
-        with self._lock:
-            self._payload.pop(mod_id, None)
+        with self._id_lock(mod_id):
+            if not os.path.isdir(mdir):
+                raise ValueError("模组未安装")
+            trash = "%s.trash.%d.%d" % (mdir, os.getpid(), threading.get_ident())
+            os.replace(mdir, trash)
+            with self._lock:
+                self._gen[mod_id] = self._gen.get(mod_id, 0) + 1
+                self._payload = {k: v for k, v in self._payload.items()
+                                 if k[0] != mod_id}
+                self._last_good = {k: v for k, v in self._last_good.items()
+                                   if k[0] != mod_id}
+        return trash
+
+    @staticmethod
+    def finalize_uninstall(trash):
+        shutil.rmtree(trash, ignore_errors=True)
+
+    @staticmethod
+    def rollback_uninstall(trash, mod_id):
+        mdir = os.path.join(os.path.dirname(trash), mod_id)
+        if os.path.isdir(trash) and not os.path.exists(mdir):
+            os.replace(trash, mdir)
 
     def payload(self, mod_id, mod_conf):
-        """调用模组 get_payload，带 30s 缓存与异常隔离。
-
-        模组在独立子进程中执行（neon_mod_runner.py）：15s 超时强杀，
-        崩溃/挂起只影响本次 payload，不拖累后端主进程。"""
-        now = time.time()
+        """调用模组 get_payload：缓存键含配置指纹与安装代次；同键单飞；并发上限 4。"""
+        now = time.monotonic()
+        conf = dict(mod_conf or {})
+        conf_fp = hashlib.sha256(json.dumps(
+            conf, sort_keys=True, ensure_ascii=False, default=str
+        ).encode("utf-8")).hexdigest()[:16]
         with self._lock:
-            cached = self._payload.get(mod_id)
+            gen = self._gen.get(mod_id, 0)
+        key = (mod_id, gen, conf_fp)
+        with self._lock:
+            cached = self._payload.get(key)
             if cached and now - cached[0] < self._payload_ttl:
-                return cached[1]
-        mdir = self._mod_dir(mod_id)
+                return json.loads(json.dumps(cached[1]))
+            ev = self._inflight.get(key)
+            if ev is None:
+                ev = threading.Event()
+                self._inflight[key] = ev
+                owner = True
+            else:
+                owner = False
+            stale = self._payload.get((mod_id, 0, conf_fp))
+        if not owner:
+            ev.wait(timeout=18)
+            with self._lock:
+                hit = self._payload.get(key)
+                if hit:
+                    return json.loads(json.dumps(hit[1]))
+            return {"title": mod_id, "error": "模组执行超时"}
+        try:
+            with self._sem:
+                data = self._run_module(mod_id, conf)
+            data = normalize_ext_payload(data, mod_id)
+            if mod_id in OFFICIAL_PLAN_IDS:
+                data.setdefault("layout", "half")
+            good_key = (mod_id, conf_fp)
+            if data.get("error"):
+                with self._lock:
+                    prev_good = self._last_good.get(good_key)
+                if prev_good is not None:
+                    stale = json.loads(json.dumps(prev_good))
+                    stale["stale"] = True
+                    stale["error"] = data["error"]
+                    return stale
+            else:
+                with self._lock:
+                    self._last_good[good_key] = json.loads(json.dumps(data))
+            with self._lock:
+                self._payload[key] = (time.monotonic(), data)
+            return data
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+                ev.set()
+
+    def _run_module(self, mod_id, conf):
         data = {"title": mod_id, "error": "模组不可用"}
         try:
+            mdir = self._mod_dir(mod_id)
             with open(os.path.join(mdir, "manifest.json"), "r",
                       encoding="utf-8") as f:
                 manifest = json.load(f)
             entry = str(manifest.get("entry", "mod.py"))
             runner = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "neon_mod_runner.py")
+            # 凭据经 stdin 传入子进程，不出现在 /proc/<pid>/cmdline
+            conf_bytes = json.dumps(conf, ensure_ascii=False).encode("utf-8")
             proc = subprocess.run(
-                [python_exe(), runner, mdir, entry,
-                 json.dumps(dict(mod_conf))],
-                capture_output=True, timeout=15)
+                [python_exe(), runner, mdir, entry],
+                input=conf_bytes, capture_output=True, timeout=15)
             out = proc.stdout.decode("utf-8", "replace").strip()
             parsed = None
             if out:
@@ -503,31 +763,40 @@ class ExtModules:
             data = {"title": mod_id, "error": "模组执行超时（15s），已终止"}
         except Exception as e:
             data = {"title": mod_id, "error": str(e)[:100]}
-        if mod_id in OFFICIAL_PLAN_IDS and isinstance(data, dict):
-            data.setdefault("layout", "half")   # 官方 Plan 类模组固定半宽（服务端兜底）
-        with self._lock:
-            self._payload[mod_id] = (now, data)
         return data
 
     @staticmethod
     def _pkg_digest(zf):
-        """预装包内容摘要（payload 各文件，排除 signature.json）。"""
-        h = hashlib.sha256()
+        """预装包内容摘要（payload 各文件，排除 signature.json 与缓存）。"""
+        entries = []
         for n in sorted(zf.namelist()):
             if n.endswith("/") or n == "signature.json":
                 continue
-            h.update(n.encode("utf-8") + b"\0")
-            h.update(zf.read(n) + b"\0")
-        return h.hexdigest()
+            parts = n.replace("\\", "/").split("/")
+            if "__pycache__" in parts or n.endswith((".pyc", ".pyo")):
+                continue
+            entries.append((n, zf.read(n)))
+        return neon_crypto.payload_digest(entries)
+
+    @staticmethod
+    def _pkg_sig_digest(zf):
+        try:
+            obj = json.loads(zf.read("signature.json").decode("utf-8"))
+            return hashlib.sha256(
+                json.dumps(obj, sort_keys=True).encode("utf-8")).hexdigest()
+        except (KeyError, ValueError, UnicodeDecodeError):
+            return ""
 
     @staticmethod
     def _dir_digest(mdir):
-        """已装模组目录的同样口径摘要（排除 .verify.json）。"""
+        """已装模组目录的同样口径摘要（排除 .verify.json 与缓存）。"""
         h = hashlib.sha256()
         found = []
         for root, dirs, names in os.walk(mdir):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
             for n in names:
+                if n.endswith((".pyc", ".pyo")):
+                    continue
                 rel = os.path.relpath(os.path.join(root, n), mdir)
                 rel = rel.replace(os.sep, "/")
                 if rel == ".verify.json":
@@ -542,9 +811,7 @@ class ExtModules:
     def preinstall(self, bundled_dir):
         """把应用自带（官方签名）的 .neon-dash 预装到本地。
 
-        版本变化或内容变化（同版本重打包）时覆盖；版本同且内容同才跳过。
-        不能只比版本号：改了 example/mod.py 却没 bump 版本时，已装机上会一直
-        留着旧模组、预装包的新代码永远不生效。
+        版本变化、内容变化或签名变化（同版本补签）时覆盖；三者皆同才跳过。
         """
         try:
             files = sorted(f for f in os.listdir(bundled_dir)
@@ -558,6 +825,7 @@ class ExtModules:
                     manifest = json.loads(zf.read("manifest.json")
                                           .decode("utf-8"))
                     digest = self._pkg_digest(zf)
+                    sig_digest = self._pkg_sig_digest(zf)
                 mod_id = str(manifest.get("id", ""))
                 if not _ID_RE.fullmatch(mod_id):
                     continue
@@ -568,8 +836,13 @@ class ExtModules:
                         with open(cur, "r", encoding="utf-8") as f:
                             same_ver = (json.load(f).get("version")
                                         == manifest.get("version"))
-                        if same_ver and self._dir_digest(mdir) == digest:
-                            continue  # 同版本且内容一致，已预装
+                        with open(os.path.join(mdir, ".verify.json"),
+                                  "r", encoding="utf-8") as f:
+                            ver = json.load(f)
+                        if (same_ver and ver.get("pkg_digest") == digest
+                                and ver.get("sig_digest", "") == sig_digest
+                                and self._dir_digest(mdir) == digest):
+                            continue  # 同版本、同内容、同签名，已预装
                     except (OSError, ValueError):
                         pass
                 with open(path, "rb") as f:

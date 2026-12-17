@@ -50,17 +50,25 @@ def _fmt_reset(ts_ms):
 
 def _pct(v):
     try:
-        return round(float(str(v).rstrip("%")), 1)
+        n = float(str(v).rstrip("%")) if v is not None and v != "" else None
     except (TypeError, ValueError):
-        return 0.0
+        n = None
+    if n is None:
+        return None
+    return round(min(100.0, max(0.0, n)), 1)
 
 
-def _window(label, used_pct, remains_ms, end_ms, span_s):
+def _window(label, used_pct, remains_ms, end_ms, span_s, status=None):
+    pct = _pct(used_pct)
+    if pct is None and status == 2:
+        pct = 100.0          # 已用尽但未给百分比
+    if pct is None:
+        return None          # 仅返回池名、无百分比 = 未知，不生成 0% 窗口
     try:
         remain_s = max(0, int(float(remains_ms) / 1000.0))
     except (TypeError, ValueError):
         remain_s = 0
-    return {"label": label, "pct": _pct(used_pct), "remain_s": remain_s,
+    return {"label": label, "pct": pct, "remain_s": remain_s,
             "reset_at": _fmt_reset(end_ms), "span_s": span_s}
 
 
@@ -86,22 +94,29 @@ def get_payload(config: dict) -> dict:
     if not items:
         return {"title": title, "error": "返回缺少 model_remains"}
 
-    it = items[0]
+    it = next((x for x in items
+               if isinstance(x, dict)
+               and str(x.get("model_name") or "general") == "general"),
+              items[0])
+    if not isinstance(it, dict):
+        it = {}
     windows = []
-    if it.get("current_interval_status") != 3:
-        windows.append(_window("5 小时窗口",
-                               it.get("current_interval_used_percent"),
-                               it.get("remains_time"), it.get("end_time"),
-                               18000))
-    if it.get("current_weekly_status") != 3:
-        windows.append(_window("周窗口",
-                               it.get("current_weekly_used_percent"),
-                               it.get("weekly_remains_time"),
-                               it.get("weekly_end_time"), 604800))
+    specs = (
+        ("5 小时窗口", "current_interval_used_percent", "remains_time",
+         "end_time", "current_interval_status", 18000),
+        ("周窗口", "current_weekly_used_percent", "weekly_remains_time",
+         "weekly_end_time", "current_weekly_status", 604800),
+    )
+    for label, pk, rk, ek, sk, span in specs:
+        st = it.get(sk)
+        if st == 3:          # 无此限制
+            continue
+        w = _window(label, it.get(pk), it.get(rk), it.get(ek), span, status=st)
+        if w is not None:
+            windows.append(w)
     if not windows:
         return {"title": title, "error": "额度池无窗口数据"}
 
-    used_up = any((w.get("status") == 2) for w in [])  # 预留
     return {
         "title": title,
         "subtitle": "更新 %s · 额度池 %s" % (time.strftime("%H:%M"),
