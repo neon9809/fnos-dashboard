@@ -51,7 +51,7 @@ cfg.setdefault("accent", "")
 cfg.setdefault("fb_rotate", 0)
 cfg.setdefault("screen_inches", 0)
 cfg.setdefault("cards", {
-    "cpu": True, "memory": True, "disk": True,
+    "cpu": True, "memory": True, "disk": True, "diskio": True,
     "network": True, "temperature": True, "info": True,
 })
 cfg.setdefault("modules", {"calendar": True, "weather": True})

@@ -54,7 +54,14 @@ jobs:
           echo "APP_VERSION 校验通过: $CODE_VER"
 
       - name: 语法检查
-        run: python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py
+        run: |
+          python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_proc.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py tools/pack_fpk.py neon-dash/ndash.py neon-dash/preview.py
+          node --check app/web/assets/app.js
+          node --check app/web/assets/settings.js
+          bash -n cmd/* build.sh
+
+      - name: 运行回归测试
+        run: python3 -m unittest discover -s tests -v
 
       - name: 校验向导 JSON
         run: |
@@ -180,12 +187,28 @@ jobs:
           inner_names = inner.getnames()
           # app.tgz 条目相对 app 根目录，不带 app/ 前缀
           for must in ("bin/dashboard.py", "bin/fb_render.py",
+                       "bin/dash_config.py", "bin/dash_proc.py",
+                       "bin/dash_stats.py", "bin/dash_modules.py",
+                       "bin/dash_http.py",
                        "bin/neon_crypto.py", "bin/neon_mod_runner.py",
+                       "web/index.html", "web/settings.html", "web/fb.html",
+                       "web/assets/app.js", "web/assets/settings.js",
+                       "web/assets/style.css", "web/assets/settings.css",
                        "ui/config",
                        "bin/volc-plan.neon-dash", "bin/glm-plan.neon-dash",
                        "bin/minimax-plan.neon-dash", "bin/kimi-plan.neon-dash",
                        "config/privilege"):
               assert must in inner_names, "app.tgz 缺少: %s" % must
+          assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo"))
+                         for n in inner_names), "app.tgz 夹带字节码缓存"
+          for name in ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan"):
+              import zipfile
+              with zipfile.ZipFile(io.BytesIO(inner.extractfile(
+                      "bin/%s.neon-dash" % name).read())) as mz:
+                  assert "manifest.json" in mz.namelist(), name
+                  assert not any("__pycache__" in m or m.endswith((".pyc", ".pyo"))
+                                 for m in mz.namelist()), \
+                      "%s.neon-dash 夹带字节码缓存" % name
           print("FPK 校验通过：%d 个外层成员，app.tgz %d 个文件" % (len(names), len(inner_names)))
           PY
 

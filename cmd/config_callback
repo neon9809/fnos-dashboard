@@ -50,7 +50,7 @@ cfg["rotate_seconds"] = rotate
 cfg["fb_enabled"] = fb == "true"
 cfg.setdefault("accent", "")
 cfg.setdefault("cards", {
-    "cpu": True, "memory": True, "disk": True,
+    "cpu": True, "memory": True, "disk": True, "diskio": True,
     "network": True, "temperature": True, "info": True,
 })
 

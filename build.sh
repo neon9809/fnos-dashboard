@@ -12,6 +12,16 @@
 set -e
 cd "$(dirname "$0")"
 
+# 可选参数 --prepare：只准备图标/模组/权限，不要求生成 .fpk；
+# 默认模式必须真正产出 .fpk，找不到 fnpack 时以非零退出（避免假成功）。
+PREPARE_ONLY=0
+for arg in "$@"; do
+    case "$arg" in
+        --prepare|--prepare-only) PREPARE_ONLY=1 ;;
+        *) echo "未知参数：$arg"; exit 2 ;;
+    esac
+done
+
 if [ -z "${NDASH_KEY:-}" ]; then
     echo "⚠ 未设置 NDASH_KEY：官方模组 (.neon-dash) 将不打签名（安装时显示「未签名」，不影响其它流程）。"
     echo "  如需签名：export NDASH_KEY=<ed25519 私钥文件路径> 后重跑。"
@@ -32,6 +42,10 @@ done
 
 echo "[3/4] 设置脚本执行权限..."
 chmod +x build.sh cmd/* app/bin/*.py tools/*.py
+if [ "$PREPARE_ONLY" = "1" ]; then
+    echo "[4/4] --prepare 模式：仅准备文件，未生成 .fpk。"
+    exit 0
+fi
 if command -v fnpack >/dev/null 2>&1; then
     echo "[4/4] 使用 fnpack 打包（需 V1.3.3+，支持签名）..."
     if [ -n "${FPK_KEY:-}" ] && [ -n "${FPK_CERT:-}" ]; then
@@ -49,11 +63,13 @@ if command -v fnpack >/dev/null 2>&1; then
         exit 1
     fi
 else
-    echo "[4/4] 未检测到 fnpack，跳过打包。"
-    echo "      安装 fnpack 后执行 'fnpack build' 即可生成 .fpk："
-    echo "      https://developer.fnnas.com/docs/cli/fnpack"
+    echo "错误：未检测到 fnpack，无法生成 .fpk。" >&2
+    echo "  安装 fnpack 后执行 'fnpack build'，或用 './build.sh --prepare' 仅准备文件（不生成包）。" >&2
+    echo "  https://developer.fnnas.com/docs/cli/fnpack" >&2
+    exit 1
 fi
 
 echo ""
-echo "本地预览（无需安装）：python3 app/bin/dashboard.py --port 8199 --web app/web"
-echo "设置页：http://127.0.0.1:8199/settings（仅限本机）"
+echo "本地预览（无需安装）：python3 app/bin/dashboard.py --port 8199 --web app/web --allow-loopback-admin"
+echo "（--allow-loopback-admin 仅用于本机开发；生产入口为飞牛桌面应用/统一网关）"
+echo "设置页：http://127.0.0.1:8199/settings（仅限本机开发模式）"

@@ -48,14 +48,19 @@ def build_app_tgz(root, mtime):
         for base, arc_prefix in (("app", ""), ("config", "config")):
             base_dir = os.path.join(root, base)
             for dirpath, dirnames, filenames in os.walk(base_dir):
-                dirnames.sort()
+                dirnames[:] = sorted(d for d in dirnames
+                                     if d not in ("__pycache__", ".git", ".pytest_cache"))
                 for fn in sorted(filenames):
+                    if fn.endswith((".pyc", ".pyo")):
+                        continue
                     full = os.path.join(dirpath, fn)
-                    arc = os.path.join(arc_prefix,
+                    rel = os.path.join(arc_prefix,
                                        os.path.relpath(full, base_dir))
-                    # fnOS CGI 要求入口脚本带执行权限
-                    add_file(tar, full, arc.replace(os.sep, "/"), mtime,
-                             executable=fn.endswith(".sh"))
+                    arcname = rel.replace(os.sep, "/")
+                    # 入口脚本（cmd 由外层处理；app 内 .sh 与 bin/*.py）带执行权限
+                    is_exec = fn.endswith(".sh") or (
+                        arcname.startswith("bin/") and fn.endswith(".py"))
+                    add_file(tar, full, arcname, mtime, executable=is_exec)
     # 安装器要求 app.tgz 是 gzip 压缩的 tar；mtime=0 保证产物可复现
     return gzip.compress(buf.getvalue(), mtime=0)
 

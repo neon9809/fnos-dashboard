@@ -62,8 +62,12 @@ def cmd_pack(args):
         sys.exit("错误：%s 缺少 manifest.json（见 MODULE_SPEC.md）" % src)
     entries = []
     for root, dirs, files in os.walk(src):
-        dirs.sort()
+        # 排除字节码缓存与版本控制目录，避免导入模组后把 __pycache__ 打进发布包
+        dirs[:] = sorted(d for d in dirs
+                         if d not in ("__pycache__", ".git", ".pytest_cache"))
         for fn in sorted(files):
+            if fn.endswith((".pyc", ".pyo")):
+                continue
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, src).replace(os.sep, "/")
             with open(full, "rb") as f:
@@ -102,7 +106,7 @@ def cmd_verify(args):
     sig_entry = dict(entries).get("signature.json")
     if sig_entry is None:
         print("状态：unsigned（未签名）")
-        return
+        sys.exit(1)
     trusted = []
     if args.keys:
         try:
@@ -110,6 +114,21 @@ def cmd_verify(args):
                 trusted = json.load(f)
         except (OSError, ValueError):
             sys.exit("错误：无法读取信任列表 %s" % args.keys)
+    else:
+        default_keys = os.path.join(_HERE, "keys", "neon.pub")
+        if os.path.isfile(default_keys):
+            try:
+                with open(default_keys, "r", encoding="utf-8") as f:
+                    raw = f.read().strip()
+                if raw.startswith("["):
+                    trusted = json.loads(raw)
+                elif raw:
+                    pub = neon_crypto.b64d(raw)
+                    if len(pub) == 32:
+                        trusted = [{"key_id": neon_crypto.key_id(pub),
+                                    "name": "neon (builtin)", "public_key": raw}]
+            except (OSError, ValueError):
+                pass
     try:
         sig_obj = json.loads(sig_entry.decode("utf-8"))
     except ValueError:
@@ -125,16 +144,26 @@ def cmd_verify(args):
         print("✓ 签名有效且签名者在信任列表中")
     elif status == "untrusted":
         print("⚠ 签名有效，但签名者不在信任列表（key_id 可提供给管理员核对）")
-    elif status == "invalid":
+        if not args.allow_untrusted:
+            sys.exit(2)
+    else:
         sys.exit(1)
 
 
 def load_secret(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
-            return neon_crypto.b64d(f.read().strip())
-    except (OSError, ValueError):
-        sys.exit("错误：无法读取密钥文件 %s（用 keygen 生成）" % path)
+            raw = f.read().strip()
+        if not raw:
+            raise ValueError("empty key file")
+        secret = neon_crypto.b64d(raw)
+    except (OSError, ValueError, Exception) as e:
+        if isinstance(e, SystemExit):
+            raise
+        sys.exit("错误：无法读取密钥文件 %s（用 keygen 生成，须为 32 字节种子的 base64）" % path)
+    if len(secret) != 32:
+        sys.exit("错误：私钥应为 32 字节 ed25519 种子（当前 %d 字节）" % len(secret))
+    return secret
 
 
 def main():
@@ -157,9 +186,11 @@ def main():
     p.add_argument("--signer", default="", help="开发者署名")
     p.set_defaults(func=cmd_sign)
 
-    p = sub.add_parser("verify", help="自检签名")
+    p = sub.add_parser("verify", help="自检签名（未签名/无效退出 1，不受信退出 2）")
     p.add_argument("package", help=".neon-dash 路径")
-    p.add_argument("--keys", help="信任列表 JSON（可选）")
+    p.add_argument("--keys", help="信任列表 JSON（可选，默认读取 neon-dash/keys/neon.pub）")
+    p.add_argument("--allow-untrusted", action="store_true",
+                   help="允许有效但不受信的签名（默认视为检查未通过）")
     p.set_defaults(func=cmd_verify)
 
     args = ap.parse_args()
