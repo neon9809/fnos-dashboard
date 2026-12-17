@@ -1,0 +1,11 @@
+{
+  "id": "minimax-plan",
+  "name": "MiniMax M Plan 用量",
+  "version": "1.0.1",
+  "author": "neon",
+  "desc": "MiniMax M Plan / Token Plan 额度监控（官方接口）：5 小时窗口与周窗口已用百分比、重置时间",
+  "entry": "mod.py",
+  "config_schema": [
+    { "field": "api_key", "type": "password", "label": "订阅 API Key（M Plan / Token Plan 订阅页生成）", "default": "" }
+  ]
+}

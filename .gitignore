@@ -4,3 +4,12 @@ __pycache__/
 .DS_Store
 lcdsimple/
 fnos-fpk-dev/
+.log/
+*.db
+*.db-shm
+*.db-wal
+*.ndjson
+app/bin/*.neon-dash
+developer.key
+developer.crt
+*.fpk

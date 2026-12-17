@@ -9,11 +9,13 @@ body[data-theme] 变量（fb_render 与前端 THEMES[].bg 均以 --bg1 锚定）
 import json
 import os
 import re
+import shutil
+import sys
 import threading
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "0.2.0"
 THEMES = ("midnight", "graphite", "emerald", "solar", "sakura", "light")
-CARD_KEYS = ("cpu", "memory", "disk", "network", "temperature", "info")
+CARD_KEYS = ("cpu", "memory", "disk", "diskio", "network", "temperature", "info")
 DEFAULT_CARDS = {k: True for k in CARD_KEYS}
 
 DEFAULT_CONFIG = {
@@ -37,7 +39,38 @@ DEFAULT_CONFIG = {
     "qweather_indices": "7",            # 生活指数 type ID，7=花粉过敏；见和风指数类型表
     # 扩展模组（.neon-dash）：id -> {"enabled": bool, "config": {...}}
     "ext_modules": {},
+    # 相册模块（显示器轮换）：filler=只补 Plan 拼卡页空半页；
+    # page=独立整屏轮换页；both=两者都启用
+    "album_mode": "filler",
+    # 设置页管理密码（空=未启用，设置页仅限本机/SSH 隧道；
+    # 设置后局域网可凭密码换取 X-Admin-Token 访问管理面）
+    "admin_password": "",
 }
+
+def python_exe():
+    """当前 Python 解释器可执行文件路径（带回退）。
+
+    真机实证：cmd/main 以裸 `python3`（经 PATH 解析）拉起应用时，进程内
+    sys.executable 可能为空串（argv[0] 无目录且自身解析失败）——此时
+    subprocess.run([sys.executable, ...]) 会抛
+    PermissionError: [Errno 13] Permission denied: ''，
+    所有模组都显示 errno 13。回退顺序：sys.executable → _base_executable →
+    PATH 里的 python3 → 常见绝对路径。
+    """
+    cands = [sys.executable, getattr(sys, "_base_executable", "") or ""]
+    try:
+        w = shutil.which("python3")
+    except Exception:
+        w = None
+    if w:
+        cands.append(w)
+    cands += ["/usr/bin/python3", "/usr/local/bin/python3",
+              "/var/apps/python312/target/bin/python3"]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return sys.executable or "python3"
+
 
 _ID_RE = re.compile(r"[a-z0-9_-]{1,32}")
 
@@ -157,11 +190,24 @@ class Config:
                                for k, v in list(mconf.items())[:32]},
                 }
         out["ext_modules"] = clean_ext
+        mode = str(out.get("album_mode") or "filler")
+        out["album_mode"] = mode if mode in ("filler", "page", "both") else "filler"
+        out["admin_password"] = str(out.get("admin_password") or "")[:64]
         return out
 
     def get(self):
         with self._lock:
             return json.loads(json.dumps(self._data))
+
+    def reload(self):
+        """从磁盘重新加载配置（配置向导/手动覆盖等旁路通道写入后同步内存态）。
+        返回 (prev, cur) 供调用方判断 fb 进程级配置是否变化。"""
+        with self._lock:
+            prev = self._data
+        data = self._load()
+        with self._lock:
+            self._data = data
+        return prev, self._data
 
     def update(self, patch):
         """校验并合并补丁，原子写盘。返回 (ok, error)。"""
@@ -238,6 +284,16 @@ class Config:
             ids = str(patch["qweather_indices"] or "").strip()
             keep = [s for s in re.split(r"[^0-9]+", ids) if s and 0 < int(s) <= 30]
             clean["qweather_indices"] = ",".join(dict.fromkeys(keep)) or "7"
+        if "album_mode" in patch:
+            mode = str(patch["album_mode"] or "filler")
+            if mode not in ("filler", "page", "both"):
+                return False, "相册模式无效"
+            clean["album_mode"] = mode
+        if "admin_password" in patch:
+            v = str(patch["admin_password"] or "").strip()
+            if v and len(v) < 6:
+                return False, "管理密码至少 6 位"
+            clean["admin_password"] = v[:64]
         if "refresh" in patch:
             try:
                 clean["refresh"] = min(60, max(1, int(patch["refresh"])))

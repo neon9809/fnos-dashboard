@@ -1,6 +1,6 @@
 #!/bin/bash
 # fnOS 状态监视 —— 启停与状态检查（Web 服务 + 显示器渲染进程）
-APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
+APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
 APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
 APP_BIN="${APP_DIR}/bin/dashboard.py"
 FB_BIN="${APP_DIR}/bin/fb_render.py"
@@ -13,16 +13,27 @@ LOG_FILE="${VAR_DIR}/app.log"
 FB_LOG_FILE="${VAR_DIR}/fb.log"
 PORT="${TRIM_SERVICE_PORT:-8199}"
 CFG_FILE="${ETC_DIR}/config.json"
+# 统一网关前缀：文档要求「公开路径中避免使用点号」，故用无点前缀
+export TRIM_GATEWAY_PREFIX="${TRIM_GATEWAY_PREFIX:-/app/neon-dashboard}"
 
 # 声明了 install_dep_apps=python312 作兜底：系统 python3（含 python3-pil）优先
 if ! command -v python3 >/dev/null 2>&1 && [ -d /var/apps/python312/target/bin ]; then
     export PATH="/var/apps/python312/target/bin:$PATH"
 fi
 
+# Python 解释器绝对路径：必须用绝对路径启动。
+# 实证：以裸 `python3`（argv[0] 无目录）启动时，进程内 sys.executable 可能为空串，
+# 模组子进程调用 subprocess.run([sys.executable, ...]) 会报
+# PermissionError: [Errno 13] Permission denied: ''（GLM/Kimi 模组均 errno 13 的根因）。
+PY_BIN="$(command -v python3 2>/dev/null || true)"
+if [ -z "$PY_BIN" ] && [ -x /var/apps/python312/target/bin/python3 ]; then
+    PY_BIN="/var/apps/python312/target/bin/python3"
+fi
+
 fb_enabled() {
     [ -f "$CFG_FILE" ] || return 1
     [ -e /dev/fb0 ] || return 1
-    python3 - "$CFG_FILE" <<'PY' 2>/dev/null || return 1
+    "$PY_BIN" - "$CFG_FILE" <<'PY' 2>/dev/null || return 1
 import json, sys
 try:
     cfg = json.load(open(sys.argv[1]))
@@ -53,7 +64,7 @@ start_backend() {
     if check_pid "$PID_FILE"; then
         return 0
     fi
-    if ! command -v python3 >/dev/null 2>&1; then
+    if [ -z "$PY_BIN" ] || [ ! -x "$PY_BIN" ]; then
         echo "未找到 python3，无法启动状态监视服务！" > "${TRIM_TEMP_LOGFILE}"
         return 1
     fi
@@ -63,7 +74,7 @@ start_backend() {
     fi
     mkdir -p "$VAR_DIR" "$ETC_DIR"
     rm -f "${APP_DIR}/app.sock"
-    nohup python3 "$APP_BIN" \
+    nohup "$PY_BIN" "$APP_BIN" \
         --host 0.0.0.0 \
         --port "$PORT" \
         --web "$WEB_DIR" \
@@ -71,13 +82,20 @@ start_backend() {
         --var "$VAR_DIR" \
         >> "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
-    sleep 2
-    if ! check_pid "$PID_FILE"; then
-        rm -f "$PID_FILE"
-        echo "状态监视服务启动失败，请查看日志：${LOG_FILE}" > "${TRIM_TEMP_LOGFILE}"
-        return 1
-    fi
-    return 0
+    # 就绪探活：进程存在且 HTTP 可答才算启动成功（官方 FAQ 要求）
+    for _ in $(seq 1 24); do
+        if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/api/status"; then
+            return 0
+        fi
+        if ! check_pid "$PID_FILE"; then
+            break
+        fi
+        sleep 0.5
+    done
+    rm -f "$PID_FILE"
+    echo "状态监视服务启动失败，请查看日志：${LOG_FILE}" > "${TRIM_TEMP_LOGFILE}"
+    tail -n 5 "$LOG_FILE" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    return 1
 }
 
 start_fb() {
@@ -92,7 +110,8 @@ start_fb() {
             >> "$FB_LOG_FILE" 2>/dev/null || true
         return 0
     fi
-    nohup python3 "$FB_BIN" --fb /dev/fb0 --api "http://127.0.0.1:${PORT}" \
+    TRIM_PKGVAR="$VAR_DIR" nohup "$PY_BIN" "$FB_BIN" --fb /dev/fb0 \
+        --api "http://127.0.0.1:${PORT}" \
         >> "$FB_LOG_FILE" 2>&1 &
     echo $! > "$FB_PID_FILE"
     return 0

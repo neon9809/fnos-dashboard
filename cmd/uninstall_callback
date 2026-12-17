@@ -1,6 +1,6 @@
 #!/bin/bash
 # 卸载后：清理应用进程残留（含 fb 渲染进程兜底）
-APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
+APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 PID_FILE="${VAR_DIR}/app.pid"
 
@@ -31,6 +31,43 @@ kill_renderers KILL
 # 移除显示器模式使用的 udev 规则（恢复 framebuffer 系统默认权限）
 if rm -f /etc/udev/rules.d/99-fnos-dashboard-fb.rules 2>/dev/null; then
     echo "已移除 udev 规则 99-fnos-dashboard-fb.rules（framebuffer 权限恢复系统默认，重启后完全生效）" \
+        > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+fi
+
+# 删除目录内全部内容（含隐藏文件与子目录），保留目录本身。
+# 注意：不能用 `rm -rf "$dir/."` —— GNU/BSD rm 都拒绝删除 "." 和 ".."，
+# 会报 “refusing to remove '.' or '..'” 并什么都不删（此前 purge 失效的根因）。
+purge_dir_contents() {
+    local d="$1"
+    [ -n "$d" ] && [ -d "$d" ] || return 0
+    find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
+    local left
+    left=$(find "$d" -mindepth 1 2>/dev/null | head -n 1)
+    [ -z "$left" ]
+}
+
+# 向导变量缺失时回退读取 uninstall_init 记录的标记文件（读到即消费删除）
+if [ -z "${wizard_purge_data:-}" ] && [ -n "${TRIM_PKGVAR:-}" ] \
+        && [ -f "${TRIM_PKGVAR}/.uninstall_choice" ]; then
+    wizard_purge_data="$(cat "${TRIM_PKGVAR}/.uninstall_choice" 2>/dev/null)"
+fi
+rm -f "${TRIM_PKGVAR:-}/.uninstall_choice" 2>/dev/null || true
+
+# 数据处理：卸载向导 wizard_purge_data（keep=保留 / purge=清除全部数据）
+PURGE="$(printf '%s' "${wizard_purge_data:-keep}" | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
+if [ "$PURGE" = "purge" ]; then
+    ok=1
+    purge_dir_contents "${TRIM_PKGVAR:-}" || ok=0
+    purge_dir_contents "${TRIM_PKGETC:-}" || ok=0
+    if [ "$ok" = "1" ]; then
+        echo "已清除全部应用数据（显示配置 / 模组 / 相册 / 日志）" \
+            > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    else
+        echo "清除应用数据未完成（部分文件残留）：${TRIM_PKGVAR:-} / ${TRIM_PKGETC:-}" \
+            > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
+    fi
+else
+    echo "已保留应用数据（重装后自动恢复；可在文件管理器中手动清理 @appdata/@appconf 目录）" \
         > "${TRIM_TEMP_LOGFILE}" 2>/dev/null || true
 fi
 exit 0

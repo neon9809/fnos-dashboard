@@ -1,71 +1,94 @@
 [
-    {
-        "stepTitle": "显示设置",
-        "items": [
-            {
-                "type": "tips",
-                "helpText": "设置状态监视面板与 HDMI/VGA 显示器的初始显示。安装完成后可在面板右上角「设置」（仅限 NAS 本机访问）中调整主题、显示器输出与用量模组。"
-            },
-            {
-                "type": "select",
-                "field": "theme",
-                "label": "显示主题",
-                "options": [
-                    { "label": "午夜蓝（默认）", "value": "midnight" },
-                    { "label": "石墨黑", "value": "graphite" },
-                    { "label": "翡翠绿", "value": "emerald" },
-                    { "label": "日光橙", "value": "solar" },
-                    { "label": "樱粉（浅色）", "value": "sakura" },
-                    { "label": "云白（浅色）", "value": "light" }
-                ],
-                "initValue": "midnight"
-            },
-            {
-                "type": "select",
-                "field": "refresh",
-                "label": "面板刷新间隔",
-                "options": [
-                    { "label": "1 秒", "value": "1" },
-                    { "label": "2 秒", "value": "2" },
-                    { "label": "3 秒", "value": "3" },
-                    { "label": "5 秒", "value": "5" },
-                    { "label": "10 秒", "value": "10" }
-                ],
-                "initValue": "2"
-            },
-            {
-                "type": "select",
-                "field": "rotate_seconds",
-                "label": "显示器页面轮换间隔",
-                "options": [
-                    { "label": "10 秒", "value": "10" },
-                    { "label": "15 秒", "value": "15" },
-                    { "label": "30 秒", "value": "30" },
-                    { "label": "60 秒", "value": "60" }
-                ],
-                "initValue": "15"
-            },
-            {
-                "type": "switch",
-                "field": "celsius",
-                "label": "温度使用摄氏度（关闭后为华氏度）",
-                "initValue": "true"
-            }
+  {
+    "stepTitle": "许可证与端口",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "「状态监视」基于 MIT 许可证开源（github.com/neon9809/fnos-dashboard，仓库内附 LICENSE 全文）：允许自由使用、复制、修改与再分发；软件按「现状」提供，不含任何明示或暗示的担保。安装即表示您同意上述许可条款。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_port",
+        "label": "服务端口（局域网只读面板端口）",
+        "initValue": "8199",
+        "rules": [
+          { "required": true, "message": "请填写服务端口" },
+          { "pattern": "^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$", "message": "请填写 1-65535 之间的有效端口" }
         ]
-    },
-    {
-        "stepTitle": "显示器输出（可选）",
-        "items": [
-            {
-                "type": "tips",
-                "helpText": "通过 HDMI/VGA 直连的屏幕可独立显示状态页与模组页，自动轮换、无需键鼠。需要系统存在 /dev/fb0 帧缓冲设备；中文渲染建议安装 python3-pil。"
-            },
-            {
-                "type": "switch",
-                "field": "fb_enabled",
-                "label": "启用显示器输出（/dev/fb0）",
-                "initValue": "true"
-            }
-        ]
-    }
+      },
+      {
+        "type": "tips",
+        "helpText": "该端口提供局域网只读面板与状态接口，安装后可在系统防火墙中按需放行；管理入口经飞牛桌面（统一网关）访问，与本端口无关。端口被占用时应用将无法启动。"
+      }
+    ]
+  },
+  {
+    "stepTitle": "显示设置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "设置状态监视面板与 HDMI/VGA 显示器的初始显示。安装完成后可在面板右上角「设置」（仅限 NAS 本机访问）中调整主题、显示器输出与用量模组。"
+      },
+      {
+        "type": "select",
+        "field": "wizard_theme",
+        "label": "显示主题",
+        "options": [
+          { "label": "午夜蓝（默认）", "value": "midnight" },
+          { "label": "石墨黑", "value": "graphite" },
+          { "label": "翡翠绿", "value": "emerald" },
+          { "label": "日光橙", "value": "solar" },
+          { "label": "樱粉（浅色）", "value": "sakura" },
+          { "label": "云白（浅色）", "value": "light" }
+        ],
+        "initValue": "midnight"
+      },
+      {
+        "type": "select",
+        "field": "wizard_refresh",
+        "label": "面板刷新间隔",
+        "options": [
+          { "label": "1 秒", "value": "1" },
+          { "label": "2 秒", "value": "2" },
+          { "label": "3 秒", "value": "3" },
+          { "label": "5 秒", "value": "5" },
+          { "label": "10 秒", "value": "10" }
+        ],
+        "initValue": "2"
+      },
+      {
+        "type": "select",
+        "field": "wizard_rotate_seconds",
+        "label": "显示器页面轮换间隔",
+        "options": [
+          { "label": "10 秒", "value": "10" },
+          { "label": "15 秒", "value": "15" },
+          { "label": "30 秒", "value": "30" },
+          { "label": "60 秒", "value": "60" }
+        ],
+        "initValue": "15"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_celsius",
+        "label": "温度使用摄氏度（关闭后为华氏度）",
+        "initValue": "true"
+      }
+    ]
+  },
+  {
+    "stepTitle": "显示器输出（可选）",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "通过 HDMI/VGA 直连的屏幕可独立显示状态页与模组页，自动轮换、无需键鼠。需要系统存在 /dev/fb0 帧缓冲设备；中文渲染已随应用内置思源黑体，无需额外安装字体。"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_fb_enabled",
+        "label": "启用显示器输出（/dev/fb0）",
+        "initValue": "true"
+      }
+    ]
+  }
 ]

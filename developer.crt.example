@@ -1,0 +1,40 @@
+# 开发者证书占位说明（本文件随仓库提交，真实证书不入库）
+
+上架飞牛应用商店要求使用开发者证书签名的 .fpk（fnpack V1.3.3+）。
+证书材料只保存在你自己的打包机上，**绝不提交仓库、不放进 .fpk 包**。
+
+## 需要放在仓库根目录的两个文件（均已被 .gitignore 忽略）
+
+| 文件 | 来源 | 说明 |
+|------|------|------|
+| `developer.key` | 申请证书时 `openssl req -newkey rsa:2048` 生成的私钥 | 与 CSR 配套，**泄露即注销重签** |
+| `developer.crt` | 开发者中心上传 CSR 后签发下载的证书 | 有效期 1 年，到期前在开发者中心续 |
+
+## 签名打包流程
+
+```bash
+# 1. 导入证书（本地一次性，或打包时显式传参）
+fnpack cert import -key ./developer.key -crt ./developer.crt
+fnpack cert status
+
+# 2. 签名打包（build.sh 会自动走这条路径）
+fnpack build
+
+# 或者临时指定材料：
+./build.sh   # 前提：fnpack cert status 有效，或
+FPK_KEY=./developer.key FPK_CERT=./developer.crt ./build.sh
+
+# 无证书时的本地调试包（不可提交上架）：
+fnpack build --nosign
+```
+
+## CI（GitHub Actions）
+
+签名材料放仓库 **Secrets → Actions → `FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`**
+（内容为文件原文）。CI 的「构建 .fpk」步骤会自动检测：配了 secrets 就出签名包，
+没配则出 `--nosign` 调试包并打 warning——后者不能上传开发者中心。
+
+## 参考
+
+- 应用签名：https://developer.fnnas.com/docs/quick-started/app-signing
+- 上架应用：https://developer.fnnas.com/docs/quick-started/publish-application

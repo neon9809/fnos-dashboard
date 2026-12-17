@@ -25,6 +25,9 @@ SERVICE = "ark"
 LEVEL_NAMES = {"session": "5小时窗口", "weekly": "本周", "monthly": "本月"}
 AFP_NAMES = (("AFPFiveHour", "5小时窗口"), ("AFPWeekly", "本周"),
              ("AFPMonthly", "本月"))
+LEVEL_SPAN = {"session": 18000, "weekly": 604800, "monthly": 2592000,
+              "AFPFiveHour": 18000, "AFPWeekly": 604800,
+              "AFPMonthly": 2592000}
 
 
 def _norm_query(params):
@@ -78,11 +81,24 @@ def _call(ak, sk, action, region):
     except HTTPError as e:
         raise RuntimeError("HTTP %s" % e.code)
     except URLError as e:
-        raise RuntimeError("网络错误：%s" % e.reason)
+        reason = getattr(e, "reason", None)
+        errno = getattr(reason, "errno", None)
+        hint = {13: "网络出口被拒绝（防火墙/代理拦截了 NAS 的外网访问）"}.get(errno)
+        raise RuntimeError("网络错误(%s)：%s%s" % (HOST, reason,
+                          ("（%s）" % hint) if hint else ""))
     if isinstance(data, dict) and data.get("ResponseMetadata", {}).get("Error"):
         err = data["ResponseMetadata"]["Error"]
         raise RuntimeError("%s %s" % (err.get("Code", ""), err.get("Message", ""))[:80])
     return data
+
+
+def _ts_to_sec(ts):
+    """时间戳归一到秒（兼容秒 / 毫秒）。"""
+    try:
+        ts = float(ts or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return ts / 1000.0 if ts > 1e11 else ts
 
 
 def _fmt_reset(ts_ms):
@@ -101,8 +117,9 @@ def _pct(used, quota):
 
 
 def _section(result, plan, prefix):
-    """单个套餐 → (lines, bars, resets)，prefix 用于双套餐区分。"""
-    lines, bars, resets = [], [], []
+    """单个套餐 → (lines, bars, resets, windows)。"""
+    lines, bars, resets, windows = [], [], [], []
+    now = time.time()
     if plan == "coding":
         for q in result.get("QuotaUsage") or []:
             level = str(q.get("Level") or "").lower()
@@ -110,9 +127,13 @@ def _section(result, plan, prefix):
             pct = round(float(q.get("Percent") or 0), 1)
             lines.append([prefix + name, "%.1f%%" % pct])
             bars.append([prefix + name, pct])
+            ts = _ts_to_sec(q.get("ResetTimestamp"))
             r = _fmt_reset((q.get("ResetTimestamp") or 0) * 1000)
             if r:
                 resets.append("%s %s" % ((prefix + name).split("窗口")[0], r))
+            windows.append({"label": prefix + name, "pct": pct,
+                            "remain_s": max(0, int(ts - now)) if ts else 0,
+                            "reset_at": r, "span_s": LEVEL_SPAN.get(level, 604800)})
     else:
         for key, name in AFP_NAMES:
             item = result.get(key)
@@ -124,10 +145,14 @@ def _section(result, plan, prefix):
             lines.append([prefix + name,
                           "%.1f / %.0f（%.1f%%）" % (used, quota, pct)])
             bars.append([prefix + name, pct])
+            ts = _ts_to_sec(item.get("ResetTime"))
             r = _fmt_reset(item.get("ResetTime"))
             if r:
                 resets.append("%s %s" % ((prefix + name).split("窗口")[0], r))
-    return lines, bars, resets
+            windows.append({"label": prefix + name, "pct": pct,
+                            "remain_s": max(0, int(ts - now)) if ts else 0,
+                            "reset_at": r, "span_s": LEVEL_SPAN.get(key, 604800)})
+    return lines, bars, resets, windows
 
 
 def _collect(ak, sk, region, plan):
@@ -165,6 +190,7 @@ def get_payload(config: dict) -> dict:
         results = [_collect(ak, sk, region, plans[0])]
 
     lines, bars, resets, errs = [], [], [], []
+    windows = []
     per_plan = {}
     labels = {"coding": "Coding", "agent": "Agent"}
     for (res, err), p in zip(results, plans):
@@ -172,10 +198,11 @@ def get_payload(config: dict) -> dict:
             errs.append("%s:%s" % (labels[p], err))
             continue
         prefix = labels[p] + " " if plan == "both" else ""
-        ln, br, rs = _section(res, p, prefix)
+        ln, br, rs, ws = _section(res, p, prefix)
         lines.extend(ln)
         per_plan[p] = br
         resets.extend(rs)
+        windows.extend(ws)
 
     if not lines:
         return {"title": "火山方舟 Plan",
@@ -198,7 +225,19 @@ def get_payload(config: dict) -> dict:
     return {
         "title": title,
         "subtitle": "更新 %s" % time.strftime("%H:%M"),
+        "windows": windows,
         "lines": lines[:8],
         "bars": bars[:4],
         "text": ("最近重置 " + " · ".join(resets[:2]))[:46] if resets else "",
+        "source": "official",
     }
+
+# 显示模式声明：Plan 类模组固定半宽拼卡（含报错时也保持半宽，不掉进全宽 legacy 页）
+_orig_get_payload = get_payload
+
+
+def get_payload(config: dict) -> dict:
+    d = _orig_get_payload(config)
+    if isinstance(d, dict):
+        d.setdefault("layout", "half")
+    return d

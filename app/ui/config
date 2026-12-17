@@ -1,12 +1,24 @@
 {
     ".url": {
-        "com.fnos.dashboard.main": {
-            "title": "状态监视",
+        "neon-dashboard.settings": {
+            "title": "状态监视设置",
             "icon": "images/icon-{0}.png",
             "type": "iframe",
-            "protocol": "http",
-            "url": "/cgi/ThirdParty/com.fnos.dashboard/index.cgi/settings",
-            "allUsers": false
+            "protocol": "",
+            "gatewayPrefix": "/app/neon-dashboard",
+            "gatewaySocket": "app.sock",
+            "url": "/app/neon-dashboard/settings",
+            "allUsers": false,
+            "control": {
+                "accessPerm": "readonly"
+            },
+            "feature": {
+                "app": {
+                    "navigationBarTextStyle": "auto",
+                    "backgroundColor": "f1f4f9",
+                    "desktopMode": "true"
+                }
+            }
         }
     }
 }

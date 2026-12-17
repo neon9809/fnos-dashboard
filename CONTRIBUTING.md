@@ -15,7 +15,7 @@ fnOS 设备
 ├── fb_render.py          显示器渲染器：拉取 API → 绘制 /dev/fb0
 ├── neon_crypto.py        .neon-dash ed25519 签名验证（纯标准库）
 ├── app/web/              前端：面板（app.js）+ 设置页（settings.js），原生 JS 无构建
-├── app/ui/               桌面入口（CGI 反代 → 127.0.0.1:8199）
+├── app/ui/               桌面入口（统一网关 app.sock + 局域网端口）
 ├── cmd/                  FPK 生命周期脚本（start/stop/install/upgrade/config）
 ├── neon-dash/            模组开发者套件（ndash.py 打包签名 / preview.py 预览器）
 └── tools/pack_fpk.py     .fpk 打包（官方格式，可复现构建）
@@ -48,7 +48,7 @@ python3 app/bin/dashboard.py --port 8199 --web app/web \
 ### 后端（dash_*.py）
 - **配置**：所有可写字段必须在 `dash_config.Config.update()` 白名单校验、`_sanitize()` 清洗，
   禁止直接透传用户输入。新增配置字段 = `DEFAULT_CONFIG` + `_sanitize` + `update` 三处。
-- **访问模型**：管理接口仅限 127.0.0.1（CGI 反代经 fnOS 登录态校验回源）；
+- **访问模型**：管理面 = 统一网关管理员（X-Trim-Isadmin）或本机回环（Host 须为本机）；
   非可信请求敏感字段必须经 `_public_cfg` 掩码。
 - **渲染进程管理**：`fb_restart_needed(prev, cur)` 为值比较语义——只有
   `fb_enabled / fb_rotate / screen_inches` 真变化才重启渲染进程，其余配置一律热加载

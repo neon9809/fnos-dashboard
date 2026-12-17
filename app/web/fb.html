@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>fnos-fb</title>
+<style>
+  :root{
+    --bg:#0a1322; --panel:#0f1b30; --panel2:#12203a; --line:rgba(147,165,196,.22);
+    --text:#e8eefb; --dim:#93a5c4; --accent:#3b82f6; --warn:#f59e0b; --danger:#f87171;
+    --ok:#34d399; --up:#fbbf24;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;overflow:hidden}
+  body{background:var(--bg);color:var(--text);font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+       display:flex;flex-direction:column;padding:14px 18px 26px;gap:10px}
+  .hdr{display:flex;justify-content:space-between;align-items:baseline;
+       border-bottom:2px solid var(--accent);padding-bottom:6px}
+  .hdr .host{color:var(--dim);font-weight:600}
+  .hdr .host b{color:var(--text);font-weight:700}
+  .hdr .pg{color:var(--dim)}
+  .hdr .clock{font-variant-numeric:tabular-nums;font-weight:700;font-size:30px}
+  .offline{color:var(--danger);font-weight:700;margin-left:14px;display:none}
+  body.off .offline{display:inline}
+  .foot{position:absolute;left:0;right:0;bottom:6px;text-align:center;color:var(--dim);letter-spacing:5px}
+  .foot .on{color:var(--accent)}
+  .foot .left{position:absolute;right:18px;bottom:2px;letter-spacing:0}
+  .grid{flex:1;display:grid;gap:10px;min-height:0}
+  .col{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        padding:10px 14px;display:flex;flex-direction:column;min-width:0;min-height:0;flex:1}
+  .chead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+  .chead .t{color:var(--dim);font-weight:700}
+  .chead .b{color:var(--dim);font-size:.8em;font-variant-numeric:tabular-nums}
+  .ok{color:var(--ok)} .warn{color:var(--warn)} .danger{color:var(--danger)} .accentc{color:var(--accent)}
+  .kv{color:var(--dim);font-size:.85em;font-variant-numeric:tabular-nums}
+  .kv b{color:var(--text);font-weight:600}
+  .cpubig{font-weight:800;line-height:1;font-variant-numeric:tabular-nums;font-size:3.2em}
+  /* 紧凑档（矮屏，如 800×600）：压缩 CPU 卡字号与留白，防柱被挤到与数字重叠 */
+  body.cmp .card{padding:8px 12px}
+  body.cmp .chead{margin-bottom:2px}
+  body.cmp .cpubig{font-size:1.75em}
+  body.cmp .stat4{gap:4px}
+  body.cmp .stat4 .s{padding:2px 3px}
+  body.cmp .stat4 .k{font-size:.62em}
+  body.cmp .stat4 .v{font-size:.86em}
+  body.cmp .stat4 .who{font-size:.56em}
+  body.cmp .bars{gap:10px;margin-top:2px}
+  body.cmp .bars .tb{font-size:.82em;gap:2px}
+  body.cmp .bars .track{min-height:12px}
+  body.cmp .bars .pct{top:8%}
+  body.cmp .cmpr1{flex:1.45 !important}
+  body.cmp .cmpr2{flex:1 !important}
+  body.cmp .win{padding:6px 10px;gap:10px}
+  body.cmp .win .wl{font-size:1em;white-space:nowrap}
+  body.cmp .win .wr{font-size:.72em}
+  body.cmp .win .wabs{font-size:.68em}
+  body.cmp .win .wp{font-size:.66em}
+  .stat4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .stat4 .s{background:var(--panel2);border-radius:10px;padding:6px 4px;text-align:center;min-width:0}
+  .stat4 .s .k{color:var(--dim);font-size:.72em}
+  .stat4 .s .v{font-weight:800;font-variant-numeric:tabular-nums;font-size:1.05em}
+  .stat4 .s .who{color:var(--dim);font-size:.68em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bars{display:flex;align-items:stretch;justify-content:center;gap:16px;flex:1;min-height:0;margin-top:8px}
+  .bars .tb{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;min-width:0;max-width:110px;flex:1}
+  .bars .track{width:100%;flex:1;background:rgba(147,165,196,.16);border-radius:5px;position:relative;min-height:18px}
+  .bars .fill{position:absolute;left:0;right:0;bottom:0;border-radius:5px}
+  .bars .pct{position:absolute;left:0;right:0;top:14%;text-align:center;font-weight:700;font-size:.85em}
+  .donut{display:flex;align-items:center;gap:10px;min-width:0}
+  .donut svg{flex:0 0 auto}
+  .donut .di{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .donut .dn{font-weight:700}
+  .donut .dn.total{color:var(--accent)}
+  .donut .ds{color:var(--dim);font-size:.8em;font-variant-numeric:tabular-nums}
+  .win{background:var(--panel2);border-radius:10px;padding:8px 12px;display:flex;align-items:center;gap:12px;
+       flex:1;min-height:0}
+  .win .wi{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+  .win .wl{font-weight:800;font-size:1.15em}
+  .win .wr{color:var(--dim);font-size:.78em;font-variant-numeric:tabular-nums}
+  .win .wr b{color:var(--text);font-weight:600}
+  .win .wp{display:inline-flex;align-items:center;gap:5px;font-size:.72em;color:var(--dim);
+           border:1px solid var(--line);border-radius:999px;padding:2px 8px;align-self:flex-start}
+  .win .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+  .win .wabs{color:var(--dim);font-size:.75em;font-variant-numeric:tabular-nums;margin-left:auto}
+  .win .wabs b{color:var(--text);font-weight:600}
+  .net{display:flex;gap:10px;flex:1;min-height:0}
+  .net .dir{flex:1;background:var(--panel2);border-radius:10px;padding:8px 12px;
+            display:flex;flex-direction:column;justify-content:center;min-width:0}
+  .net .rate{font-weight:800;font-variant-numeric:tabular-nums;font-size:1.5em}
+  .net .cum{color:var(--dim);font-size:.72em;margin-top:2px;font-variant-numeric:tabular-nums}
+  .chip{background:var(--panel2);border-radius:999px;padding:4px 10px;display:inline-flex;gap:8px;align-items:baseline}
+  .chip .n{color:var(--dim);font-size:.82em;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chip .v{font-weight:700;font-variant-numeric:tabular-nums}
+  .lrow{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}
+  .lrow .k{color:var(--dim)} .lrow .v{color:var(--text);text-align:right}
+  .lrow:last-child{border-bottom:none}
+  .album{flex:1;min-height:0;position:relative;overflow:hidden}
+  .album img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  /* 日历：竖长条卡片 —— 顶部日期行（大日期+星期横排），下方月历表撑满 */
+  .cal{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
+  .cal .big-day{display:flex;align-items:baseline;gap:10px;flex:0 0 auto}
+  .cal .big-day .d{font-size:2.6em;font-weight:800;color:var(--accent);line-height:1}
+  .cal table{border-collapse:collapse;flex:1;width:100%}
+  .cal td,.cal th{text-align:center;padding:2px 4px;color:var(--dim);font-size:.95em}
+  .card .cal{min-height:0}
+  .card .cal table{font-variant-numeric:tabular-nums}
+  .cal td.today{background:var(--accent);color:#fff;border-radius:8px;font-weight:700}
+  /* 天气：竖长条卡片 —— 顶部当前温度行，下方逐日预报撑满 */
+  .wx{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
+  .wx .cur{display:flex;align-items:baseline;gap:10px;flex:0 0 auto}
+  .wx .cur .t{font-size:2.4em;font-weight:800;font-variant-numeric:tabular-nums;color:var(--accent);line-height:1}
+  .wx .fc{display:flex;flex-direction:column;justify-content:space-evenly;flex:1;min-width:0}
+  .wx .fc .f{display:flex;justify-content:space-between;gap:8px}
+  .wx .fc .f span{color:var(--dim);font-size:.95em}
+  .wx .fc .f b{color:var(--text)}
+  .err{color:var(--danger);font-weight:700}
+  .ring{transform:rotate(-90deg)}
+  .ring .track{fill:none;stroke:rgba(147,165,196,.18)}
+  .ring .fill{fill:none;stroke-linecap:round}
+  .ring text{fill:var(--text);font-weight:800;font-family:inherit}
+  .ring .u{fill:var(--dim);font-family:inherit}
+  .tick{stroke:var(--danger);stroke-width:2.5;stroke-linecap:round}
+  .hint{color:var(--dim)}
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="host"><b id="host">fnOS</b><span id="extra"></span><span class="offline">OFFLINE</span></div>
+    <div style="display:flex;gap:14px;align-items:baseline">
+      <span class="pg" id="pg"></span><span class="clock" id="clock">--:--:--</span>
+    </div>
+  </div>
+  <div id="page" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
+  <div class="foot"><span id="dots"></span><span class="left" id="left"></span></div>
+<script>
+"use strict";
+var PAL = {
+  midnight:{bg:"#0a1322",accent:"#3b82f6",warn:"#f59e0b",danger:"#f87171",down:"#34d399",up:"#fbbf24"},
+  graphite:{bg:"#0e1013",accent:"#2dd4bf",warn:"#f59e0b",danger:"#fb7185",down:"#4ade80",up:"#fbbf24"},
+  emerald:{bg:"#04231a",accent:"#34d399",warn:"#fbbf24",danger:"#fb7185",down:"#5eead4",up:"#fcd34d"},
+  solar:{bg:"#1c1204",accent:"#f59e0b",warn:"#fbbf24",danger:"#f87171",down:"#4ade80",up:"#60a5fa"},
+  sakura:{bg:"#fdf1f6",accent:"#ec4899",warn:"#d97706",danger:"#e11d48",down:"#10b981",up:"#8b5cf6"},
+  light:{bg:"#f1f4f9",accent:"#2563eb",warn:"#d97706",danger:"#dc2626",down:"#059669",up:"#d97706"}
+};
+var cfg = {}, sysData = null, modules = {}, offline = true, pages = [], pageIdx = 0,
+    rotateSec = 15, albumOk = false, theme = "midnight";
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+function pc(p){return p<60?"var(--accent)":p<85?"var(--warn)":"var(--danger)";}
+function tcol(t){return t>=80?"var(--danger)":t>=65?"var(--warn)":"var(--text)";}
+function hb(n){n=parseFloat(n||0);var u=["B","KB","MB","GB","TB","PB"],i=0;
+  while(n>=1024&&i<u.length-1){n/=1024;i++;}
+  return (i===0?n.toFixed(0):n>=100?n.toFixed(0):n>=10?n.toFixed(1):n.toFixed(2))+" "+u[i];}
+function fcd(s){s=Math.max(0,parseInt(s||0));
+  if(s>=86400)return Math.floor(s/86400)+"d "+Math.floor(s%86400/3600)+"h";
+  if(s>=3600)return Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m";
+  return Math.max(1,Math.floor(s/60))+"m";}
+function vname(m){var t=(m||"").replace(/\/+$/,"").split("/").pop()||"";
+  var mm=t.match(/^vol(\d+)$/i);if(mm)return "v"+mm[1];
+  if(!t||t==="."||t==="..")return "sys";return t.slice(0,8);}
+function S(){return (sysData&&sysData.stats)||{};}
+
+function ring(pct,val,unit,size,color,tick){
+  var r=size*0.39,sw=Math.max(5,size*0.12),c=size/2,C=2*Math.PI*r,
+      d=C*Math.min(100,pct)/100,tk="";
+  if(tick){var dx=(c-r-sw)*0.809,dy=c-(r+sw)*0.588,
+      x1=(c+dx).toFixed(1),y1=(c-dy).toFixed(1),
+      x2=(c+(dx)*1.18).toFixed(1),y2=(c-(dy)*1.18).toFixed(1);
+    tk='<line class="tick" x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'"/>';}
+  var fs=Math.round(size*0.30);
+  return '<svg class="ring" width="'+size+'" height="'+size+'" viewBox="0 0 '+size+' '+size+'">'
+    +'<circle class="track" cx="'+c+'" cy="'+c+'" r="'+r+'" stroke-width="'+sw+'"/>'
+    +'<circle class="fill" cx="'+c+'" cy="'+c+'" r="'+r+'" stroke="'+color+'" stroke-width="'+sw
+    +'" stroke-dasharray="'+d.toFixed(1)+' '+C.toFixed(1)+'"/>'+tk
+    +'<text x="'+c+'" y="'+(c+fs*0.34).toFixed(1)+'" text-anchor="middle" font-size="'+fs+'">'+esc(val)+'</text>'
+    +(unit?'<text class="u" x="'+c+'" y="'+(c+fs*0.34+Math.round(fs*0.48)+3).toFixed(1)+'" text-anchor="middle" font-size="'+Math.round(fs*0.44)+'">'+esc(unit)+'</text>':"")
+    +'</svg>';}
+
+function donutCell(name,pct,free,rs,total){
+  var c=pc(pct),nm=esc(name);
+  return '<div class="donut">'+ring(pct,Math.round(pct),"%",rs,c,name==="total")
+    +'<div class="di"><span class="dn'+(name==="total"?" total":"")+'">'+nm+'</span>'
+    +'<span class="ds">剩 '+(free!=null?free:"--")+'</span></div></div>';}
+
+/* ---------- 瓦片 ---------- */
+function cpuCard(st){
+  var cpu=st.cpu||{},cores=cpu.cores||[],freqs=cpu.freqs||[],ct=cpu.core_temps||{};
+  var h='<div class="card"><div class="chead"><span class="t">CPU</span><span class="b">'
+    +(cpu.core_count||0)+' 核</span></div>'
+    +'<div style="display:flex;align-items:baseline;gap:10px"><span class="cpubig" style="color:'
+    +pc(cpu.usage||0)+'">'+(cpu.usage==null?"--":Number(cpu.usage||0).toFixed(0))+'<small style="font-size:.36em;color:var(--dim)">%</small></span>'
+    +'<span class="kv">负载 <b>'+((cpu.load||[]).slice(0,3).map(function(x){return x.toFixed(2);}).join(" ")||"--")+'</b></span></div>'
+    +'<div class="bars">';
+  (cores.map(function(u,i){return [i,u];}).sort(function(a,b){return b[1]-a[1];}).slice(0,4))
+  .forEach(function(it){
+    var u=it[1],col=pc(u),temp=ct[it[0]],fr=freqs[it[0]];
+    h+='<div class="tb"><div style="font-weight:700;color:'+tcol(temp||0)+'">'
+      +(temp!=null?temp.toFixed(0)+"℃":"--")+'</div>'
+      +'<div class="track"><div class="fill" style="height:'+Math.min(100,u)+'%;background:'+col+'"></div>'
+      +'<div class="pct">'+Number(u||0).toFixed(0)+'%</div></div>'
+      +'<div style="font-weight:600">C'+it[0]+'</div>'
+      +'<div class="kv">'+(fr?(fr/1000).toFixed(2)+"G":"--")+'</div></div>';});
+  h+='</div>';
+  if(cores.length){
+    var cs=cores,mx=Math.max.apply(null,cs),mn=Math.min.apply(null,cs),
+        md=cs.slice().sort(function(a,b){return a-b;})[Math.floor(cs.length/2)],
+        av=cs.reduce(function(a,b){return a+b;},0)/cs.length;
+    h+='<div class="stat4" style="margin-top:8px">'
+      +'<div class="s"><div class="k">最高</div><div class="v" style="color:'+pc(mx)+'">'+Number(mx||0).toFixed(0)+'%</div><div class="who">C'+cs.indexOf(mx)+'</div></div>'
+      +'<div class="s"><div class="k">最低</div><div class="v" style="color:var(--text)">'+Number(mn||0).toFixed(0)+'%</div><div class="who">&nbsp;</div></div>'
+      +'<div class="s"><div class="k">中位</div><div class="v" style="color:var(--text)">'+Number(md||0).toFixed(0)+'%</div><div class="who">&nbsp;</div></div>'
+      +'<div class="s"><div class="k">平均</div><div class="v" style="color:var(--text)">'+Number(av||0).toFixed(0)+'%</div><div class="who">&nbsp;</div></div></div>';}
+  return h+'</div>';}
+
+function memTile(mem){
+  return '<div class="card"><div class="chead"><span class="t">内存</span><span class="b">'
+    +(mem.swap_total?"Swap "+(mem.swap_used/mem.swap_total*100).toFixed(0)+"%":"")+'</span></div>'
+    +'<div class="donut" style="flex:1">'+ring(mem.usage||0,Number(mem.usage||0).toFixed(0),"%",96,"var(--accent)")
+    +'<div class="di"><span class="kv">已用 <b>'+hb(mem.used)+' / '+hb(mem.total)+'</b></span>'
+    +(mem.cached?'<span class="kv">缓存 <b>'+hb(mem.cached)+'</b> · 可用 <b>'+hb(mem.available)+'</b></span>':"")
+    +'</div></div></div>';}
+
+function netTile(net){
+  var p=net[0]||{};
+  return '<div class="card"><div class="chead"><span class="t">网络</span><span class="b">'+esc(p.name||"")
+    +'</span></div><div class="net">'
+    +'<div class="dir"><span style="color:var(--ok)">↓</span><div class="rate ok">'+hb(p.rx_rate)+'/s</div><div class="cum">累计 '+hb(p.rx)+'</div></div>'
+    +'<div class="dir"><span style="color:var(--up)">↑</span><div class="rate" style="color:var(--up)">'+hb(p.tx_rate)+'/s</div><div class="cum">累计 '+hb(p.tx)+'</div></div>'
+    +'</div></div>';}
+
+function tempTile(temps,wide){
+  var head='<div class="chead"><span class="t">温度</span><span class="b">'
+    +(temps.length?temps.length+' 个传感器 · '+(temps.length<=4?"全列名":"统计"):"")+'</span></div>';
+  if(!temps.length)return '<div class="card">'+head+'<div class="kv" style="flex:1">--</div></div>';
+  if(temps.length<=4&&!wide){
+    var chips=temps.map(function(sn){
+      return '<div class="chip"><span class="n">'+esc(sn.label)+'</span><span class="v" style="color:'
+        +tcol(sn.celsius===65||sn.celsius===64?66:sn.celsius)+'">'+Number(sn.celsius||0).toFixed(1)+'℃</span></div>';}).join("");
+    return '<div class="card">'+head+'<div style="display:flex;flex-wrap:wrap;gap:6px;align-content:center;flex:1">'+chips+'</div></div>';}
+  var vs=temps.map(function(x){return x.celsius;}),
+      hi=Math.max.apply(null,vs),lo=Math.min.apply(null,vs),
+      md=vs.slice().sort(function(a,b){return a-b;})[Math.floor(vs.length/2)],
+      av=vs.reduce(function(a,b){return a+b;},0)/vs.length,
+      hs=temps.filter(function(x){return x.celsius===hi;})[0],
+      ls=temps.filter(function(x){return x.celsius===lo;})[0];
+  var statCells='<div class="s"><div class="k">最低</div><div class="v ok" style="color:var(--ok)">'+Number(lo||0).toFixed(1)+'℃</div><div class="who">'+esc(ls.label)+'</div></div>'
+    +'<div class="s"><div class="k">平均</div><div class="v" style="color:var(--text)">'+Number(av||0).toFixed(1)+'℃</div><div class="who">&nbsp;</div></div>'
+    +'<div class="s"><div class="k">中位</div><div class="v" style="color:var(--text)">'+Number(md||0).toFixed(1)+'℃</div><div class="who">&nbsp;</div></div>'
+    +'<div class="s"><div class="k">最高</div><div class="v warn" style="color:var(--warn)">'+Number(hi||0).toFixed(1)+'℃</div><div class="who">'+esc(hs.label)+'</div></div>';
+  if(wide){
+    /* 紧凑档（矮屏）：一行横排「小环 + 四格统计」，把高度让给 CPU/存储那行 */
+    return '<div class="card">'+head
+      +'<div style="display:flex;align-items:center;gap:12px;flex:1;min-height:0">'
+      +ring(Math.min(110,hi),Number(hi||0).toFixed(0),"℃",84,"var(--warn)")
+      +'<div class="stat4" style="flex:1;min-width:0">'+statCells+'</div>'
+      +'</div></div>';}
+  return '<div class="card">'+head
+    +'<div style="display:flex;align-items:center;gap:12px;flex:1;min-height:0">'
+    +ring(Math.min(110,hi),Number(hi||0).toFixed(0),"℃",96,"var(--warn)")
+    +'<div class="kv">'+esc(hs.label)+'（'+esc(hs.chip)+'）</div></div>'
+    +'<div class="stat4" style="flex:1;margin-top:6px">'+statCells+'</div></div>';}
+
+function diskTile(disks){
+  if(!disks.length)return '<div class="card"><div class="chead"><span class="t">存储</span></div><div class="kv" style="flex:1">--</div></div>';
+  var shown=disks;
+  if(disks.length>12){shown=disks.slice().sort(function(a,b){return b.usage-a.usage;}).slice(0,11);
+    var tot=disks.reduce(function(a,d){return a+d.total;},0),
+        used=disks.reduce(function(a,d){return a+d.used;},0);
+    shown.push({mount:"total",usage:used/tot*100,free:tot-used});}
+  var cells=shown.map(function(d){
+    var nm=vname(d.mount),free=hb(d.free!=null?d.free:d.total-d.used);
+    return donutCell(nm,d.usage,free,52);}).join("");
+  return '<div class="card"><div class="chead"><span class="t">存储</span><span class="b">共 '
+    +disks.length+' 卷 · 85% 警戒'+(disks.length>12?" · 第 12 圈为全部卷合计":"")+'</span></div>'
+    +'<div style="flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px 10px;align-content:space-evenly;min-height:0">'+cells+'</div></div>';}
+
+function pageSystem(st){
+  var std=document.body.classList.contains("std"),
+      cpu=cpuCard(st),mem=memTile(st.memory||{}),net=netTile((st.net||{}).ifaces||[]),
+      temps=(st.temps||{}).sensors||[],disks=st.disks||[],
+      tc=tempTile(temps,!std),dc=diskTile(disks);
+  if(std)return '<div class="grid" style="grid-template-columns:1fr 1fr 1fr;grid-template-rows:1fr">'
+    +'<div class="col">'+cpu+'</div><div class="col">'+mem+net+'</div><div class="col">'+tc+dc+'</div></div>';
+  return '<div style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0">'
+    +'<div class="cmpr1" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:1.35;min-height:0">'+cpu+dc+'</div>'
+    +'<div class="cmpr2" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:1;min-height:0">'+mem+net+'</div>'
+    +'<div style="flex:0 0 auto">'+tc+'</div></div>';}
+
+function pageCalWeather(mods){
+  var cal=mods.calendar,wx=mods.weather||{};
+  var calCard='<div class="card" style="flex:1"><div class="chead"><span class="t">日历</span><span class="b">'
+    +(cal?cal.year+"-"+("0"+cal.month).slice(-2):"")+'</span></div>';
+  if(cal){
+    calCard+='<div class="cal"><div class="big-day"><span class="d">'+("0"+cal.day).slice(-2)+'</span>'
+      +'<span class="kv">'+esc(cal.weekday||"")+'</span></div><table><tr>'
+      +"一二三四五六日".split("").map(function(c){return "<th>"+c+"</th>";}).join("")+'</tr>'
+      +(cal.weeks||[]).map(function(wk){return "<tr>"+wk.map(function(d){
+          return "<td"+(d&&d.today?' class="today"':"")+">"+(d?d.d:"")+"</td>";}).join("")+"</tr>";}).join("")
+      +'</table></div>';}
+  else calCard+='<div class="kv" style="flex:1">未启用</div>';
+  calCard+='</div>';
+  var wxCard='<div class="card"><div class="chead"><span class="t">天气</span><span class="b">'
+    +esc(wx.city||"")+'</span></div>';
+  if(wx.error)wxCard+='<div class="err">'+esc(wx.error)+'</div>';
+  else if(wx.current){
+    wxCard+='<div class="wx"><div class="cur"><span class="t">'
+      +(wx.current.temp!=null?wx.current.temp.toFixed(0)+"℃":"--")+'</span>'
+      +'<span class="kv">'+esc(wx.city||"")+'</span></div><div class="fc">';
+    (wx.daily||[]).slice(0,5).forEach(function(d){
+      wxCard+='<div class="f"><span>'+esc((d.date||"").slice(5))+'</span><b>'
+        +(d.max!=null?d.max.toFixed(0)+"℃":"--")+'</b></div>';});
+    wxCard+='</div></div>';}
+  else wxCard+='<div class="kv" style="flex:1">未启用或暂无数据</div>';
+  wxCard+='</div>';
+  return '<div class="grid" style="grid-template-columns:1fr 1fr;grid-template-rows:1fr">'
+    +calCard+wxCard+'</div>';
+}
+
+function windowRow(w){
+  var col=pc(w.pct);
+  return '<div class="win">'+ring(w.pct,Number(w.pct||0).toFixed(0),"%",84,col)
+    +'<div class="wi"><span class="wl">'+esc(w.label)+'</span>'
+    +'<span class="wr">重置 <b>'+fcd(w.remain_s)+'</b> 后（'+esc(w.reset_at||"")+'）</span>'
+    +(paceTxt(w)?'<span class="wp"><span class="dot" style="background:'+col+'"></span>'+paceTxt(w)+'</span>':"")
+    +'</div>'
+    +(w.used?'<div class="wabs">已用 <b>'+esc(w.used)+'</b> / '+esc(w.total||"")+' '+esc(w.unit||"")+'</div>':"")
+    +'</div>';}
+function paceTxt(w){
+  if(!w.span_s||w.remain_s==null||w.span_s<=w.remain_s)return "";
+  var el=(w.span_s-w.remain_s)/w.span_s*100,r=w.pct/Math.max(1,el);
+  return r>1.15?"消耗偏快":r>=0.85?"节奏正常":"平缓";}
+
+function planCell(p,fillerAlbum){
+  if(fillerAlbum)return '<div class="card" style="padding:0;overflow:hidden">'
+    +'<div class="album"><img src="api/photos/current" onerror="this.style.display=\'none\'"></div></div>';
+  var h='<div class="card"><div class="chead"><span class="t">'+esc(p.title)+'</span><span class="b">'
+    +esc(p.subtitle||"")+'</span></div>';
+  if(p.error){h+='<div class="err" style="flex:1">'+esc(p.error)+'</div></div>';return h;}
+  (p.windows||[]).slice(0,2).forEach(function(w){h+=windowRow(w);});
+  var ex=(p.windows||[]).slice(2).map(function(w){
+      return esc(w.label)+" "+w.pct+"% 重置 "+fcd(w.remain_s);})
+    .concat((p.extra||[]).map(esc));
+  if(ex.length)h+='<div class="kv" style="margin-top:auto">'+ex.join(" · ").slice(0,60)+'</div>';
+  return h+'</div>';}
+
+function pagePlans(list,filler){
+  var cells=list.map(function(m){return planCell(m);});
+  if(filler)cells.push(planCell(null,true));
+  return '<div class="grid" style="grid-template-columns:1fr 1fr">'
+    +cells.join("")+'</div>';}
+
+function pageLegacy(p){
+  var h='<div class="card"><div class="chead"><span class="t">'+esc(p.title)+'</span><span class="b">'
+    +esc(p.subtitle||"")+'</span></div>';
+  if(p.error){h+='<div class="err" style="flex:1">'+esc(p.error)+'</div></div>';return h;}
+  var lines=(p.lines||[]).slice(0,8);
+  if(lines.length){
+    h+='<div style="flex:1;display:flex;flex-direction:column;justify-content:space-evenly;min-height:0">'
+      +lines.map(function(l){return '<div class="lrow"><span class="k">'+esc(l[0])+'</span><span class="v">'+esc(l[1])+'</span></div>';}).join("")
+      +'</div>';}
+  var bars=(p.bars||[]).slice(0,4);
+  if(bars.length){
+    h+='<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">';
+    bars.forEach(function(b){var pct=Math.max(0,Math.min(100,parseFloat(b[1])||0)),
+        col=pct<80?"var(--accent)":"var(--warn)";
+      h+='<div><div style="display:flex;justify-content:space-between"><span class="kv">'+esc(b[0])+'</span>'
+        +'<span class="kv" style="color:'+col+'">'+pct+'%</span></div>'
+        +'<div style="height:10px;border-radius:5px;background:rgba(147,165,196,.18);margin-top:3px;overflow:hidden">'
+        +'<div style="width:'+pct+'%;height:100%;background:'+col+';border-radius:5px"></div></div></div>';});
+    h+='</div>';}
+  if(p.text)h+='<div class="kv" style="margin-top:8px">'+esc(p.text)+'</div>';
+  return h+'</div>';}
+
+function pageAlbum(){
+  return '<div class="album"><img src="api/photos/current" onerror="this.style.display=\'none\'"></div>';}
+
+/* ---------- 编排与轮换 ---------- */
+function buildPages(){
+  var ext=(modules.ext||{}),keys=Object.keys(ext).sort(),wins=[],legacy=[];
+  keys.forEach(function(k){var p=ext[k]||{};
+    if((p.windows||[]).length||p.layout==="half")wins.push(p);else legacy.push(p);});
+  var albumMode=cfg.album_mode||"filler",out=[{k:"system"}];
+  if(modules.calendar)out.push({k:"calwx"});
+  for(var i=0;i<wins.length;i+=2){
+    var pair=wins.slice(i,i+2),pg={k:"plans",list:pair};
+    if(pair.length===1&&albumMode!=="page"&&albumOk)pg.filler=true;
+    out.push(pg);}
+  legacy.forEach(function(p){out.push({k:"legacy",p:p});});
+  if(albumMode!=="filler"&&albumOk)out.push({k:"album"});
+  return out;}
+function renderPage(){
+  var pg=pages[pageIdx];if(!pg){return;}
+  var el=document.getElementById("page");
+  if(pg.k==="system")el.innerHTML=pageSystem(S());
+  else if(pg.k==="calwx")el.innerHTML=pageCalWeather(modules);
+  else if(pg.k==="plans")el.innerHTML=pagePlans(pg.list,pg.filler);
+  else if(pg.k==="legacy")el.innerHTML=pageLegacy(pg.p);
+  else if(pg.k==="album")el.innerHTML=pageAlbum();
+  document.getElementById("dots").innerHTML=pages.map(function(_,i){
+    return '<span class="'+(i===pageIdx?"on":"")+'">●</span>';}).join(" ");
+  document.getElementById("pg").textContent=(pageIdx+1)+"/"+pages.length;}
+
+function applyCfg(){
+  theme=cfg.theme||"midnight";
+  var p=PAL[theme]||PAL.midnight,rs=document.documentElement.style;
+  rs.setProperty("--bg",p.bg);rs.setProperty("--panel",blend(p.bg));
+  rs.setProperty("--panel2",blend(p.bg,0.35));rs.setProperty("--line",blend(p.bg,0.55));
+  rs.setProperty("--text",p.text||"#e8eefb");rs.setProperty("--dim",p.dim||"#93a5c4");
+  rs.setProperty("--accent",p.accent);rs.setProperty("--warn",p.warn);
+  rs.setProperty("--danger",p.danger);rs.setProperty("--ok",p.down);
+  rs.setProperty("--up",p.up);
+  if(cfg.accent&&/^#[0-9a-fA-F]{6}$/.test(cfg.accent))rs.setProperty("--accent",cfg.accent);
+  rotateSec=Math.max(5,parseInt(cfg.rotate_seconds||15));}
+function blend(bg,t){
+  var m=(document.documentElement.style.getPropertyValue("--text")||"#e8eefb");
+  function h2r(h){h=h.replace("#","");return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];}
+  var a=h2r(bg),b=h2r(m.length?m:"#e8eefb");
+  return "rgb("+a.map(function(v,i){return Math.round(v*(1-t)+b[i]*t);}).join(",")+")";}
+function tick(){
+  document.getElementById("clock").textContent=new Date().toLocaleTimeString("zh-CN",{hour12:false});
+  var sd=S(); var u=(sd.host&&sd.host.uptime)||0;
+  document.getElementById("host").textContent=((sd.host&&sd.host.hostname)||"fnOS");
+  document.getElementById("extra").textContent=u>=86400?" · 运行 "+Math.floor(u/86400)+" 天":"";
+  document.body.classList.toggle("off",offline);
+  document.getElementById("left").textContent=rotateSec-Math.floor((Date.now()/1000)%rotateSec)+"s";
+  document.body.classList.toggle("std",window.innerWidth/window.innerHeight>=1.4);
+  document.body.classList.toggle("cmp",window.innerWidth/window.innerHeight<1.4);
+  if(pages[pageIdx]&&pages[pageIdx].k==="system")renderPage();}
+var firstData = false;
+function poll(){
+  fetch("api/status").then(function(r){return r.json();}).then(function(d){
+    offline=false;sysData=d;cfg=d.config||{};applyCfg();
+    pages=buildPages();if(pageIdx>=pages.length)pageIdx=0;
+    return fetch("api/modules");}).then(function(r){return r.json();}).then(function(d){
+    modules=d.modules||{};firstData=true;renderPage();}).catch(function(){offline=true;});
+  fetch("api/photos/info").then(function(r){return r.json();}).then(function(d){albumOk=!!d.exists;})
+    .catch(function(){albumOk=false;});
+  pages=buildPages();if(pageIdx>=pages.length)pageIdx=0;renderPage();}
+function next(){pageIdx=(pageIdx+1)%pages.length;renderPage();}
+function safe(fn){return function(){try{fn();}catch(e){window.__lastErr=String(e&&e.message||e);}};}
+function boot(){
+  poll();
+  setInterval(safe(poll),2000);
+  if(window.__rotTimer)clearInterval(window.__rotTimer);
+  window.__rotTimer=setInterval(safe(next),Math.max(5,parseInt(cfg.rotate_seconds||15))*1000);
+  setInterval(function(){rotateSec=Math.max(5,parseInt(cfg.rotate_seconds||15));},5000);
+  setInterval(safe(tick),500);safe(tick)();}
+window.__fbReady=function(){return firstData;};
+boot();
+</script>
+</body>
+</html>

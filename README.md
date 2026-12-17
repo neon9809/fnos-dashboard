@@ -1,57 +1,92 @@
-# fnOS 状态监视（fnos-dashboard）
+# neon-dashboard（状态监视）for 飞牛 fnOS
 
-参考 [lcdsimple](../lcdsimple) 的实现原理（采集器 → JSON 快照 → 主题化渲染 → 定时刷新），
-为飞牛 fnOS 开发的系统状态监视应用，遵循 FPK 规范打包。
+为飞牛 fnOS 打造的开源系统状态监视应用：**Web 只读面板**（局域网浏览器）+ **显示器直出**
+（HDMI/VGA 帧缓冲，无需键鼠）+ **可扩展的用量模组系统**。遵循 FPK 规范打包（`appname=neon-dashboard`）。
 
-## 功能
+当前版本：**0.2.0**（`manifest` 的 `version` 与 `app/bin/dash_config.py` 的 `APP_VERSION` 保持一致）。
 
-### Web 面板（浏览器，可鼠标键盘交互）
-- CPU（总量 + 每核心 + 负载）、内存/Swap、存储卷（`/vol*` 自动识别）、网络速率、温度传感器、系统信息
-- **自定义显示主题**：6 款内置主题（午夜蓝 / 石墨黑 / 翡翠绿 / 日光橙 / 樱粉 / 云白）+ 12 色强调色 + 任意自定义颜色
-- 卡片显示开关、刷新间隔、温度单位（℃/℉）
-- 面板为纯查看端，跟随全局配置渲染
+---
 
-### 设置页（`/settings`，仅限 127.0.0.1 访问）
-- **左右分栏**：左侧配置（4 个选项卡），右侧为**显示屏实时预览**（帧缓冲真实画面，含旋转方向）
-- **主题**：主题卡片 + 强调色 + 温度单位
-- **显示**：面板卡片开关、刷新频次、页面轮换时间、**显示方向旋转（0°/90°/180°/270°）**
-- **显示器**：帧缓冲输出开关、屏幕尺寸（英寸，按 PPI 修正缩放）、设备/PIL/渲染进程状态
-- **模组**：内置模组开关与配置；扩展模组（.neon-dash）安装 / 启用 / 卸载 / 信任密钥管理
-- 左下角「保存并同步到显示屏」，约 2 秒内生效
+## 功能一览
 
-### 显示器模式（HDMI/VGA 直连屏幕，无键鼠交互）
-- 参考 lcdsimple 直接渲染到 `/dev/fb0`，与 Web 面板共用同一采集后端与主题配置
-- **单屏布局**：按 fb 实际分辨率缩放；配置屏幕尺寸（英寸）后按 PPI 修正缩放倍率
-- **自动翻页轮换**：系统状态页 + 启用的模组页，按「轮换间隔」自动切换，页脚指示点 + 倒计时
-- 字体双后端：优先 PIL + 系统 CJK 字体（中文完整显示）；无 PIL 时回退内置 5x7 ASCII 字体
+### 显示器直出（/dev/fb0）
+- **渲染管线**：显示器页面是内置 HTML（`app/web/fb.html`），由无头 Chrome（chrome-headless-shell）
+  渲染并截图，直接写入帧缓冲（BGRA）。排版交给浏览器，Python 不再手工对位。
+- **渲染内核**：首次启动自动下载 chrome-headless-shell（约 120MB，npmmirror 国内源）到
+  `var/chrome/`；设置页「渲染内核」卡与显示器加载画面实时显示下载/解压/就绪/失败状态；
+  渲染进程有看门狗，挂掉自动拉起。
+- **自适应两档**：按屏幕宽高比自动切换——标准档（ar ≥ 1.4，宽屏）与紧凑档（ar < 1.4，如 800×600）。
+- **页面轮换**：系统页 → 日历 + 天气 → 用量模组半宽拼卡（每页 2 张）→ 相册页；轮换间隔可配。
+- **系统页**：CPU（最忙 4 核柱状图：柱顶核温、柱下核号 + 频率，另附全核最高/最低/中位/平均与负载）、
+  内存环（已用/缓存/可用/Swap）、网络（↓↑ 实时速率 + 累计）、温度传感器（≤4 全部列名，>4 出统计）、
+  存储（一圈一卷：环心百分比 + 卷名 + 剩余；>12 卷时前 11 按用量降序 + 第 12 圈为全部卷合计）。
+- **日历 + 天气**：两张竖卡并排——日历顶部大日期 + 星期、下方月历表；天气顶部当前温度、下方逐日预报。
+- **用量模组拼卡**：官方 Plan 模组固定**半宽**，两张并排一屏；单张时右半页由相册按 `album_mode` 补位。
+- 支持显示方向旋转（0°/90°/180°/270°）、屏幕尺寸（PPI 修正缩放）、主题与强调色实时同步。
 
-### 显示模组
-**内置模组**（设置页勾选启用）：
+### Web 只读面板（`http://<NAS>:<端口>/`）
+- CPU（含每核心）/ 内存 / 存储 / 磁盘 IO / 网络 / 温度 / 系统信息卡片
+- 6 款内置主题（午夜蓝 / 石墨黑 / 翡翠绿 / 日光橙 / 樱粉 / 云白）+ 12 色强调色 + 自定义颜色
+- 卡片开关、刷新间隔、温度单位（℃/℉）；纯查看端，跟随全局配置
+- 局域网内任何人可看；**不暴露任何密钥**（公开接口中的 API Key / 管理密码一律掩码）
 
+### 设置页（唯一入口：飞牛桌面「状态监视设置」图标，管理员鉴权）
+- 入口经飞牛统一网关校验登录态 + 管理员身份（`ui/config` 中 `allUsers: false`，普通用户不可见）
+- 左侧配置（主题 / 显示 / 显示器 / 模组 四个选项卡），右侧**显示器实时预览**（帧缓冲真图）
+- 显示器：帧缓冲输出开关、屏幕尺寸、显示方向、渲染内核状态
+- 模组：内置模组开关；扩展模组（.neon-dash）安装 / 启用 / 卸载 / 信任密钥管理；**相册**上传/删除
+- 「保存并同步」后约 2 秒内生效
+
+### 内置模组（设置页开关）
 | 模组 | 说明 | 数据来源 |
 |------|------|----------|
-| 日历 | 当月月历 + 今日高亮 + 大字时钟 | 本地计算 |
-| 天气预报 | 实时温度/天气 + 未来几日预报（Open-Meteo）；逐小时预报 + 生活指数含**花粉过敏指数**等 10 种可选（和风天气），城市/位置可配置 | **和风天气**（需 API Key，`dev.qweather.com` 注册；免费 Open-Meteo 兜底） |
+| 日历 | 月历 + 今日高亮 + 大日期 / 星期 | 本地计算 |
+| 天气 | 当前温度 + 逐日预报 | **Open-Meteo**（免密钥，默认）；可选 **和风天气**（需 API Key，含花粉过敏指数等生活指数），城市/位置可配 |
 
-**扩展模组（.neon-dash）**：社区/自定义模组以 `.neon-dash`（ZIP）包安装，
-包含 `manifest.json` + Python 入口 `mod.py`（实现 `get_payload(config)` 返回通用渲染数据）。
-支持 **ed25519 签名验证**（未签名/未知签名者 → 风险告知后放行；签名不符 → 拒绝安装），
-启用时弹出风险告知。`app/bin/*.neon-dash` 为**官方预装包**（随应用启动自动安装，版本变化时覆盖）。
+### 扩展模组（.neon-dash）
+- 社区/自定义模组以 `.neon-dash`（ZIP）安装：`manifest.json` + Python 入口 `mod.py`（实现 `get_payload(config)`）
+- **ed25519 签名校验**：未签名/未知签名者 → 风险告知后允许；签名与内容不符 → 拒绝安装
+- 模组在独立子进程执行（`neon_mod_runner.py`，15s 超时），崩溃/挂起不影响主程序
+- `app/bin/*.neon-dash` 为**官方预装包**：启动时按内容摘要比对自动更新（改了源码没 bump 版本也会覆盖）
+- 官方 Plan 类模组由服务端统一补 `layout: half`（无论模组版本/报错兜底，都保持半宽拼卡）
 
-内置官方模组：
+官方预装：**volc-plan**（火山方舟 Plan：Coding / Agent，5h/周/月窗口）、**glm-plan**（智谱 GLM Coding Plan）、
+**minimax-plan**（MiniMax M Plan）、**kimi-plan**（Kimi Coding Plan）。
 
-| 模组 | 说明 |
-|------|------|
-| volc-plan | 火山方舟 Plan 用量：Coding Plan / Agent Plan 的 5h/周/月额度窗口与重置时间（OpenAPI V4 签名，AK/SK 配置），支持同凭据「双套餐」并行查询 |
-| glm-plan | 智谱 GLM Coding Plan 用量：5h/周 token 窗口、MCP·联网工具月额度、套餐档位（bigmodel.cn / 国际站 z.ai，API Key 配置） |
+### 相册（显示器轮换）
+- 上传图片存 `var/photos/`（任意比例，cover 裁切上屏）
+- `album_mode`：`filler`（只补 Plan 拼卡页的空半页，默认）/ `page`（独立整屏页）/ `both`
 
-开发者工具与规范见 [`neon-dash/`](neon-dash/):
-- [`neon-dash/preview.py`](neon-dash/preview.py)：**模组开发实时预览器**（本地模拟显示器渲染，无需真机）
-- [`neon-dash/ndash.py`](neon-dash/ndash.py)：打包 / 签名 / 验证一体工具
-- [`neon-dash/MODULE_SPEC.md`](neon-dash/MODULE_SPEC.md)：模组开发规范
-- [`neon-dash/sign/README.md`](neon-dash/sign/README.md)：签名机制说明与操作方法
-- [`neon-dash/example/`](neon-dash/example/)：官方模组源码（volc-plan / glm-plan）
-- 官方签名者公钥内置信任（`neon-dash/keys/neon.pub`），官方模组开箱「✓ 已验证」
+### 安装 / 配置 / 卸载向导
+- **安装**：MIT 许可展示、服务端口（`service_port=${wizard_port}`，默认 8199）、主题、面板刷新间隔、轮换间隔、温度单位、显示器输出开关
+- **配置**：主题 / 刷新 / 轮换 / 温度单位 / 显示器输出
+- **卸载**：数据处理「保留数据（默认）｜清除全部数据（配置 / 模组 / 相册 / 日志 / 渲染内核）」
+
+---
+
+## 访问与安全模型
+
+| 面 | 谁可以访问 | 说明 |
+|---|---|---|
+| 只读面板 `/`、`/api/status`、`/api/config`、`/api/modules` | 局域网任何人 | 数据只读；**配置中的密钥、管理密码一律掩码**（与请求者身份无关） |
+| 设置页 `/settings` 与管理接口 `/api/settings`、`/api/fb/*`、`/api/ext/*`、`/api/photos/*` | 仅管理员 | 飞牛统一网关（Unix Socket + `X-Trim-Isadmin` 头）；或 TCP 回环 + Host 指向本机；或 `X-Admin-Token`（`admin_password` 派生） |
+| `GET /api/settings` | 仅管理员 | 返回完整配置（含明文密钥），供设置页编辑 |
+
+- 公开数据接口（`/api/status` `/api/config` `/api/modules`）**永远脱敏**：`qweather_key`、`admin_password`、
+  扩展模组配置里键名含 key/token/secret/passw 的字段都只回 `••••••••`
+- 管理接口有 Host 校验（防 DNS rebinding）、静态文件路径穿越防护、配置更新白名单校验
+- 应用以专用用户运行（`config/privilege`: run-as package + `join-groups: ["video"]`，写 `/dev/fb0` 需要）
+- 卸载「清除数据」会清空 `TRIM_PKGVAR` 与 `TRIM_PKGETC` 内容（含隐藏文件）；`uninstall_init` 记录向导选择，
+  `uninstall_callback` 拿不到环境变量时回退读取；清理失败会如实写入日志
+
+---
+
+## GPU-less 渲染细节（显示器）
+
+- 帧缓冲信息来自 `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel,stride}`
+- Chrome 经 DevTools WebSocket 驱动（`--remote-debugging-port=0`，全平台一致），页面由 `/fb` 提供
+- 渲染进程 `/api/fb/boot` 状态机：`pending → download → extract → probe → chrome-ready → ready / error`
+- 后端每 2 秒轮询配置（配置向导 / 手动覆盖也能生效），15 秒看门狗检查 `fb_render.py` 存活
 
 ## 目录结构
 
@@ -59,126 +94,90 @@
 fnos-dashboard/
 ├── app/                    # 打包后 → target（TRIM_APPDEST）
 │   ├── bin/
-│   │   ├── dashboard.py    # 后端入口：装配各模块并启动 HTTP 服务
-│   │   ├── dash_config.py  # 配置读写与白名单校验
+│   │   ├── dashboard.py    # 后端入口：装配 + HTTP 服务 + 后台线程（chrome ensure / 看门狗）
+│   │   ├── dash_config.py  # 配置读写、白名单校验、python_exe()
 │   │   ├── dash_stats.py   # /proc 系统状态采集
-│   │   ├── dash_modules.py # 日历/天气模组 + .neon-dash 扩展模组
-│   │   ├── dash_http.py    # HTTP API 与静态页
-│   │   ├── fb_render.py    # 显示器渲染器（/dev/fb0，轮换翻页 + 旋转）
+│   │   ├── dash_modules.py # 日历/天气 + .neon-dash 扩展模组（子进程隔离、预装）
+│   │   ├── dash_http.py    # HTTP API、鉴权、静态页、相册
+│   │   ├── fb_render.py    # 显示器渲染器（chrome-headless 截图 → /dev/fb0）
 │   │   ├── neon_crypto.py  # .neon-dash 签名验证（纯标准库 ed25519）
-│   │   └── *.neon-dash     # 官方预装模组（volc-plan / glm-plan）
-│   ├── web/                # Web 面板 + 设置页（原生 HTML/CSS/JS，无构建依赖）
-│   │   └── images/         # 页面 logo / favicon（icon-64.png）
-│   └── ui/                 # 桌面图标配置（desktop_uidir）
-│       ├── images/icon-{64,256}.png
-│       └── config
-├── neon-dash/              # 模组开发者套件
-├── cmd/                    # FPK 生命周期脚本（main / install / uninstall / upgrade / config）
+│   │   ├── neon_mod_runner.py  # 模组子进程执行器
+│   │   └── *.neon-dash     # 官方预装模组（构建产物）
+│   ├── web/                # Web 面板 + 设置页 + fb.html（显示器页面）
+│   ├── fonts/              # NotoSansSC-Regular.otf（OFL）
+│   └── ui/                 # 桌面入口配置（仅「状态监视设置」，管理员）
+├── neon-dash/              # 模组开发者套件（ndash.py / MODULE_SPEC.md / preview.py / example/）
+├── cmd/                    # FPK 生命周期脚本（main / install / upgrade / uninstall / config）
 ├── config/                 # privilege（run-as package + video 组）+ resource
-├── wizard/                 # 安装向导 / 配置向导（主题、刷新间隔、温度单位）
-├── tools/                  # 图标生成器、FPK 打包、模组签名等
-├── CONTRIBUTING.md         # 参与开发指南（架构 / 环境 / 自检 / PR 流程）
-├── manifest                # com.fnos.dashboard, platform=all, service_port=8199
-├── build.sh                # 构建入口
-├── ICON.PNG / ICON_256.PNG # 由 build.sh 生成
+├── wizard/                 # 安装 / 配置 / 卸载向导
+├── docs/打包上架指南.md     # 给打包同事的交接文档（证书、fnpack、上架）
+├── tools/                  # 图标生成、打包转发脚本
+├── manifest                # neon-dashboard, platform=all, service_port=${wizard_port}
+└── build.sh                # 构建入口
 ```
 
-## 构建与安装
+## 构建与打包
+
+> 完整流程（证书准备、fnpack、自检、提交商店）见 **[docs/打包上架指南.md](docs/打包上架指南.md)**。
 
 ```bash
-export NDASH_KEY=/path/to/neon-dash.secret   # 官方模组签名私钥（必填，不再内置默认路径）
-./build.sh        # 图标 + 官方模组打包签名 + 赋权 + （若安装了 fnpack）打包 .fpk
+# 开发者证书（FPK 签名，上架必须）：导入一次，或 export FPK_KEY / FPK_CERT
+fnpack cert import -key ./developer.key -crt ./developer.crt
+# 官方模组签名私钥（可选；不设则官方 .neon-dash 为「未签名」）
+export NDASH_KEY=/path/to/neon-dash.secret
+./build.sh        # 图标 → 官方模组重打(签名) → 赋权 → fnpack build 签名 .fpk
 ```
 
-### CI 构建（GitHub Actions）
-
-`.github/workflows/fpk-release.yml`：推送 `v*.*.*` 标签或手动触发，自动完成
-冒烟测试 → 图标 → 官方模组打包签名 → FPK 打包 → 结构/完整性校验 → 附着到 Release。
-
-签名私钥通过仓库 **Secrets → Actions → `NDASH_SIGNING_KEY`** 配置
-（内容为 keygen 生成的 base64 私钥；不配置则产出未签名包）。
+CI（`.github/workflows/fpk-release.yml`）：推 `vX.Y.Z` 标签（须与 `manifest` 版本一致）或手动触发；
+Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签名包）、`NDASH_SIGNING_KEY`（可选）。
 
 本地预览（无需 fnOS）：`python3 app/bin/dashboard.py --port 8199 --web app/web`
-- fnOS 安装后自动创建 `com.fnos.dashboard` 桌面图标，点击打开 Web 面板
-- 显示器模式：在 Web 面板「设置 → 显示器模式」开启；`cmd/main` 会在启动时拉起 `fb_render.py`
+- fnOS 安装后桌面只有「**状态监视设置**」图标（管理员）；面板用 `http://<NAS>:<端口>/` 直接看
+- 显示器模式在设置页「显示器」里开关；`cmd/main` 启动时拉起 `fb_render.py`
 
-## 参与开发 🤝
+## 配置文件
 
-**欢迎加入本项目开发，非常期待你的 Pull Request！** 无论后端功能、显示器页面、前端体验、
-新模组还是文档改进，都是有价值的贡献。
+`etc/config.json`（FPK 安装后由系统挂载到 `@appconf`）：
 
-- **开发文档**：[CONTRIBUTING.md](CONTRIBUTING.md) —— 面向整个项目的架构总览、开发环境、
-  各模块开发要点、提交前自检清单与 PR 流程
-- **模组开发**：[neon-dash/MODULE_SPEC.md](neon-dash/MODULE_SPEC.md) +
-  [preview.py](neon-dash/preview.py) 实时预览器，十分钟写一个自己的显示器模组
-- **快速上手**：纯 Python 标准库 + 原生 JS，零构建依赖，clone 后一条命令即可本地跑通
-- 良好的第一个任务方向：显示器新页面 / 天气与模组增强 / 主题与前端打磨 / 文档与测试补全
+```json
+{
+  "theme": "midnight", "accent": "", "refresh": 2, "temp_unit": "C",
+  "fb_enabled": true, "rotate_seconds": 15, "screen_inches": 0, "fb_rotate": 0,
+  "modules": { "calendar": true, "weather": true },
+  "weather_city": "北京", "weather_provider": "open-meteo",
+  "ext_modules": { "volc-plan": { "enabled": true, "config": { "plan_type": "coding" } } },
+  "album_mode": "filler", "admin_password": ""
+}
+```
 
-PR 前请过一遍 [CONTRIBUTING.md](CONTRIBUTING.md) 的自检清单（编译 / 语法 / 打包可复现），
-有问题随时开 Issue 讨论。
-
-## 显示器模式的系统适配
-
-1. **权限**：安装脚本（root 阶段）写入 udev 规则
-   `/etc/udev/rules.d/99-fnos-dashboard-fb.rules`（`SUBSYSTEM=="graphics"` +
-   `GROUP="video"` + MODE 0660，仅 video 组可写），并对当前开机立即
-   `chgrp video /dev/fb0 && chmod 660`；卸载时移除该规则并恢复系统默认权限。
-   应用账户经 `config/privilege` 的 `join-groups: ["video"]` 获得写权限。
-2. **中文渲染**：`apt install python3-pil` 后自动使用系统字体
-   （拉丁：Noto Sans Mono / DejaVu；CJK：DroidSansFallback）。
-   未安装 PIL 时自动回退内置 5x7 ASCII 字体（系统页完整可用，中文模组显示受限）。
-3. **分辨率/PPI**：从 `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel,stride}` 读取；
-   默认按 `min(W/1280, H/800)` 缩放，配置屏幕英寸后按 `对角线像素/英寸` 估算 PPI 再修正。
-4. **数据流**：渲染器仅依赖 `http://127.0.0.1:8199/api/*`，后台线程拉取（天气等慢接口不阻塞绘制），
-   后端离线时保持最后画面并显示 OFFLINE 徽标。
-
-## 访问与安全模型
-
-- **桌面入口（设置页）仅管理员可见**（`ui/config` 中 `allUsers: false`）：
-  模组安装意味着以应用身份执行代码、可修改和风天气等敏感配置，须限制为管理员操作。
-- 设置页与管理接口在服务端**仅限 127.0.0.1**：桌面入口经 fnOS 校验 NAS 登录态后由
-  `index.cgi`（CGI 反代，curl `--max-time 30`）回源本机服务，远程/局域网直连一律 403。
-- 局域网内任何人都可打开只读面板 `http://<nas>:8199/`（无敏感配置，API Key 自动掩码）。
+`TRIM_PKGVAR/config.json` 存在时整文件覆盖（手动覆盖通道）。
 
 ## API
 
 | 端点 | 方法 | 访问 | 说明 |
 |------|------|------|------|
-| `/` `/assets/*` | GET | 局域网 | 查看面板 |
-| `/api/status` | GET | 局域网 | 系统 JSON 快照 + 当前配置 |
-| `/api/modules` | GET | 局域网 | 已启用模组数据（内置缓存 + 扩展模组 payload） |
-| `/api/config` | GET | 局域网 | 读取显示配置 |
-| `/settings` | GET | **仅 127.0.0.1** | 设置页 |
-| `/api/settings` | POST | **仅 127.0.0.1** | 保存配置（白名单校验，原子写盘） |
-| `/api/fb/info` `dump.png` | GET | **仅 127.0.0.1** | 显示器状态 / 帧缓冲实时预览 |
-| `/api/ext/*` | GET/POST | **仅 127.0.0.1** | 扩展模组安装/启停/卸载、信任密钥管理 |
+| `/` `/assets/*` | GET | 局域网 | 只读面板 |
+| `/api/status` | GET | 局域网 | 系统 JSON 快照 + 当前配置（脱敏） |
+| `/api/modules` | GET | 局域网 | 已启用模组数据 + 配置（脱敏） |
+| `/api/config` | GET | 局域网 | 显示配置（脱敏） |
+| `/api/photos/current` `info` | GET | 局域网 | 相册当前图 / 状态 |
+| `/settings` | GET | 管理员 | 设置页 |
+| `/api/settings` | GET / POST | 管理员 | 完整配置读取 / 保存（白名单 + 原子写盘） |
+| `/api/fb/info` `dump.png` `boot` | GET | 管理员 | 显示器状态 / 预览图 / 渲染内核状态 |
+| `/api/ext/*` | GET / POST | 管理员 | 模组列表、安装、启停、卸载、信任密钥 |
+| `/api/photos/upload` `current` | POST / DELETE | 管理员 | 相册上传 / 删除 |
 
-安全：设置页与全部管理接口仅限 127.0.0.1（远程一律 403）；静态文件有路径穿越防护；
-配置更新仅接受白名单字段；模组安装执行签名验证（篡改包直接拒绝）并需风险告知确认。
+## 开发者文档
 
-## 配置文件
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) —— 架构总览、开发环境、自检清单、PR 流程
+- [`neon-dash/MODULE_SPEC.md`](neon-dash/MODULE_SPEC.md) —— .neon-dash 模组规范
+- [`neon-dash/preview.py`](neon-dash/preview.py) —— 模组实时预览器
+- [`neon-dash/ndash.py`](neon-dash/ndash.py) —— 打包 / 签名 / 验证
+- [`docs/打包上架指南.md`](docs/打包上架指南.md) —— 打包上架交接
 
-`etc/config.json`（FPK 安装后由系统挂载到 `@appconf`），示例：
+## 已在真实 fnOS 上验证（1.2.1202 / Debian 12 / x86_64）
 
-```json
-{
-  "theme": "midnight", "accent": "", "refresh": 2, "temp_unit": "C",
-  "fb_enabled": true, "rotate_seconds": 10, "screen_inches": 0, "fb_rotate": 0,
-  "modules": { "calendar": true, "weather": true },
-  "weather_city": "北京",
-  "ext_modules": { "volc-plan": { "enabled": true, "config": { "plan_type": "coding" } } }
-}
-```
-
-提示：在 `TRIM_PKGVAR/config.json` 放置同名文件可整体覆盖 etc 配置（手动覆盖通道）。
-
-## 已在真实 fnOS 上验证 （v1.2.0604）
-
-- Debian 12 / Python 3.11 / x86_64，`/vol1`(btrfs) `/vol2`(ext4) 双卷识别
-- CPU 差分采样、4 核心条、8 温度传感器（CPU 优先排序）、真实网卡速率
-- Web 端主题切换实时同步到显示器；多页轮换（状态/日历/天气/扩展模组）实测通过
-- 设置页四选项卡 + 实时预览 + 保存同步全链路（经 SSH 隧道以 127.0.0.1 身份实测）
-- 远程访问管理接口返回 403；配置白名单校验、路径穿越防护、非法主题拒绝
-- ed25519 签名：RFC 8032 全部测试向量通过；篡改包拒装；官方包「✓ 已验证」
-- 显示方向 90° 旋转实测（画面整体旋转，4 页轮换不受影响）
-- 扩展模组：安装 → 风险告知 → 启用 → 显示器轮换展示（官方 volc-plan / glm-plan 预装实测）
+- 80 线程双路 Xeon、3 卷、8 温度传感器、真实网卡速率；800×600 显示器（紧凑档）与宽屏（标准档）均实测
+- HTML 渲染管线（chrome-headless + DevTools WebSocket → /dev/fb0）全链路
+- 4 个官方模组半宽拼卡、日历 + 天气、相册、主题/强调色实时同步
+- 统一网关管理员入口、公开接口脱敏、管理接口 403、卸载「清除数据」、安装/配置/卸载向导

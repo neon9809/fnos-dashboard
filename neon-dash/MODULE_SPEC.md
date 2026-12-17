@@ -69,6 +69,35 @@ def get_payload(config: dict) -> dict:
 | `text` | str | 底部一行说明 |
 | `error` | str | 出现时整页渲染为错误态（模组内部抛异常时后端自动填充） |
 
+### 额度窗口模组：windows schema v2（推荐）
+
+Token Plan 类模组（如 volc-plan / glm-plan / minimax-plan / kimi-plan）建议产出 `windows`
+结构，渲染器会把启用中的此类模组**两两拼卡**展示（每卡取前两个窗口渲染为环形仪表卡，
+剩余窗口进底部摘要行）：
+
+```python
+return {
+    "title": "模组标题",
+    "subtitle": "更新 14:32 · 套餐档位",
+    "windows": [                       # 每个额度窗口一项（前 2 项渲染为大卡）
+        {"label": "5 小时窗口",         # 窗口名（主文案，加粗显示）
+         "pct": 62.1,                  # 已用百分比 0-100
+         "remain_s": 6420,             # 距重置剩余秒数
+         "reset_at": "16:20",          # 重置时刻的展示串
+         "span_s": 18000,              # 窗口总长秒数（5h=18000，周=604800），用于节奏徽章
+         "used": "1.86M", "total": "3M", "unit": "tokens"},   # 可选：绝对量
+    ],
+    "extra": ["Agent Plan：5h 12% · 周 8%"],   # 可选：底部摘要行（≤2 行）
+    "source": "official",              # official / estimate，用于数据可信度展示
+}
+```
+
+规则：
+
+- `windows` 与旧版 `lines/bars` 可共存：渲染器检测到 `windows` 走拼卡布局，否则回退旧布局；
+- `span_s` 用于 pace 徽章（已用% 对比窗口已流逝%）：>1.15 偏快 / 0.85–1.15 正常 / 其余平缓；
+- 官方接口字段解析失败时请降级为估算并在 `source` 标注，不要静默猜测。
+
 布局由渲染器统一负责（自动缩放/主题化/分页指示），模组只产出数据。
 
 ## 4. 生命周期与约束

@@ -139,6 +139,25 @@
           </div>
         </details>
 
+        <h3>渲染内核（显示器 HTML 渲染）</h3>
+        <div id="chrome-boot" class="fb-info">读取中…</div>
+        <p class="hint">首次启动会自动下载渲染内核（约 120MB，npmmirror 源），下载期间显示器显示加载画面与进度；下载失败时显示器停留在错误提示，修复网络后重启应用即可重试。内核缓存于应用数据目录（var/chrome），卸载选「清除数据」才会删除。</p>
+
+        <h3>相册模块（显示器轮换）</h3>
+        <label class="field">展示方式
+          <select id="set-album-mode">
+            <option value="filler">仅补位：Plan 拼卡页出现空半页时展示（默认）</option>
+            <option value="page">独立页：作为轮换里独立的一页整屏展示</option>
+            <option value="both">两者都开：补位 + 独立页</option>
+          </select>
+        </label>
+        <div class="mod-actions">
+          <label class="btn-mini file-btn">上传图片（jpg / png / webp，≤10MB）<input type="file" id="file-photo" accept=".jpg,.jpeg,.png,.webp" hidden></label>
+          <button id="btn-photo-del" class="btn-mini danger-mini">删除图片</button>
+        </div>
+        <img id="photo-preview" class="photo-preview hidden" alt="相册预览">
+        <p class="hint">两种模式的关系：<b>补位</b>——扩展模组两两拼卡展示，出现空半页（如 3 个 Plan 的第 2 页右半）时由相册填充；<b>独立页</b>——相册作为轮换里独立的一页整屏展示。任意比例图片按 cover 裁切铺满显示器。</p>
+
         <h3>扩展模组（.neon-dash）</h3>
         <div class="mod-actions">
           <label class="btn-mini file-btn">安装 .neon-dash 包<input type="file" id="file-ext" accept=".neon-dash" hidden></label>

@@ -1,12 +1,15 @@
 #!/bin/bash
-# 配置后：应用配置向导的新设置（后端每次请求都会读取配置，无需重启）
-APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
+# 配置后：应用配置向导的新设置（字段名即环境变量名，统一 wizard_ 前缀）。
+# fb 进程级配置（fb_enabled 等）由后端配置看门狗在 2 秒内检测到变化并自动重启渲染进程。
+APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 CFG_FILE="${ETC_DIR}/config.json"
 THEME="${wizard_theme:-midnight}"
 REFRESH="${wizard_refresh:-2}"
 CELSIUS="${wizard_celsius:-true}"
+ROTATE="${wizard_rotate_seconds:-15}"
+FB="${wizard_fb_enabled:-true}"
 
 # 声明了 install_dep_apps=python312 作兜底：系统 python3（含 python3-pil）优先
 if ! command -v python3 >/dev/null 2>&1 && [ -d /var/apps/python312/target/bin ]; then
@@ -15,10 +18,11 @@ fi
 
 mkdir -p "$ETC_DIR" "$VAR_DIR"
 
-python3 - "$CFG_FILE" "$THEME" "$REFRESH" "$CELSIUS" <<'PY'
+python3 - "$CFG_FILE" "$THEME" "$REFRESH" "$CELSIUS" "$ROTATE" "$FB" <<'PY'
 import json, os, sys
 
 path, theme, refresh, celsius = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+rotate, fb = sys.argv[5], sys.argv[6]
 if theme not in ("midnight", "graphite", "emerald", "solar", "sakura", "light"):
     theme = "midnight"
 try:
@@ -26,6 +30,10 @@ try:
 except ValueError:
     refresh = 2
 refresh = min(60, max(1, refresh))
+try:
+    rotate = min(300, max(5, int(rotate)))
+except ValueError:
+    rotate = 15
 
 cfg = {}
 if os.path.exists(path):
@@ -38,6 +46,8 @@ if os.path.exists(path):
 cfg["theme"] = theme
 cfg["refresh"] = refresh
 cfg["temp_unit"] = "C" if celsius == "true" else "F"
+cfg["rotate_seconds"] = rotate
+cfg["fb_enabled"] = fb == "true"
 cfg.setdefault("accent", "")
 cfg.setdefault("cards", {
     "cpu": True, "memory": True, "disk": True,

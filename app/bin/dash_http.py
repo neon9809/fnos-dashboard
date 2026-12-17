@@ -9,13 +9,15 @@
 
 import json
 import os
+import re
 import signal
+import socket
 import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler
 
-from dash_config import APP_VERSION
+from dash_config import APP_VERSION, python_exe
 from dash_modules import MODULES, calendar_payload
 
 MIME = {
@@ -110,22 +112,140 @@ class Handler(BaseHTTPRequestHandler):
     etc_dir = "."
     ext = None  # ExtModules
     http_port = 0          # TCP 服务端口（fb_render 回源用）
+    gateway_prefix = ""    # 统一网关前缀 /app/<appname>，main() 注入
 
     def log_message(self, fmt, *args):
         pass  # 静默访问日志，避免 app.log 膨胀
 
     # ---- 基础工具 ----
+    def _strip_gateway_prefix(self, raw):
+        """统一网关转发保留完整路径：/app/<appname>/api/status → /api/status。"""
+        prefix = self.gateway_prefix
+        if prefix and raw.startswith(prefix):
+            rest = raw[len(prefix):]
+            if rest == "" or rest.startswith("/") or rest.startswith("?"):
+                raw = rest or "/"
+        return raw
+
+    def _via_gateway(self):
+        # Unix Socket 连接 = 经飞牛统一网关（fnOS 已校验 NAS 登录态并注入用户 Header）
+        return getattr(self.server, "address_family", socket.AF_INET) == socket.AF_UNIX
+
+    def _conn_loopback(self):
+        # TCP 回环：本地开发 / fb_render 回源
+        try:
+            return self.client_address[0] in ("127.0.0.1", "::1")
+        except (IndexError, TypeError):
+            return False
+
+    def _host_local(self):
+        """DNS rebinding 防护：TCP 管理请求的 Host 头必须指向本机。"""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return False
+        if host.startswith("["):            # [::1]:8199
+            name = host.split("]")[0] + "]"
+        elif host.count(":") == 1:          # 127.0.0.1:8199
+            name = host.split(":")[0]
+        else:                                # 无端口或裸 IPv6
+            name = host
+        return name in ("127.0.0.1", "localhost", "::1", "[::1]")
+
+    def _is_admin(self):
+        """管理面身份判定：
+        - 统一网关（Unix Socket）：以网关注入的 X-Trim-Isadmin 为准；
+        - TCP：本机回环 + Host 头指向本机（防 DNS rebinding），
+          或凭管理密码换取的 X-Admin-Token（端口直连场景）。"""
+        if self._via_gateway():
+            return self.headers.get("X-Trim-Isadmin", "").strip().lower() == "true"
+        if self._conn_loopback() and self._host_local():
+            return True
+        return self._token_ok()
+
+    def _admin_token(self):
+        """由管理密码派生的访问令牌（密码改动即失效）；未设密码返回 None。"""
+        import hashlib
+        pw = self.config.get().get("admin_password") or ""
+        if not pw:
+            return None
+        return hashlib.sha256(("fnos-dashboard-admin:v1:" + pw).encode(
+            "utf-8")).hexdigest()
+
+    def _token_ok(self):
+        expect = self._admin_token()
+        got = self.headers.get("X-Admin-Token", "")
+        if not expect or not got:
+            return False
+        import hmac as _hmac
+        return _hmac.compare_digest(got.strip(), expect)
+
     def _is_trusted(self):
-        # CGI 反代来自 fnOS 本机回环（已校验 NAS 登录态）；fb 渲染进程亦走回环
-        return self.client_address[0] in ("127.0.0.1", "::1")
+        """登录用户（网关）或本机来源（回环），可用于只读数据；管理面另由 _is_admin 把关。"""
+        if self._via_gateway():
+            return True
+        return self._conn_loopback()
+
+    # ---- 相册模块（var/photos） ----
+    PHOTO_EXTS = ("jpg", "jpeg", "png", "webp")
+
+    def _photo_path(self):
+        pdir = os.path.join(self.var_dir, "photos")
+        try:
+            for fn in sorted(os.listdir(pdir)):
+                if fn.startswith("current."):
+                    return os.path.join(pdir, fn)
+        except OSError:
+            pass
+        return None
+
+    def _photo_upload(self, body, ext):
+        ext = (ext or "").lower().strip(".")
+        if ext == "jpeg":
+            ext = "jpg"
+        if ext not in self.PHOTO_EXTS:
+            return False, "仅支持 jpg / png / webp"
+        if not body:
+            return False, "缺少图片数据"
+        if len(body) > 10 * 1024 * 1024:
+            return False, "图片超过 10MB"
+        pdir = os.path.join(self.var_dir, "photos")
+        try:
+            os.makedirs(pdir, exist_ok=True)
+            for fn in os.listdir(pdir):
+                if fn.startswith("current."):
+                    os.unlink(os.path.join(pdir, fn))
+            with open(os.path.join(pdir, "current." + ext), "wb") as f:
+                f.write(body)
+        except OSError as e:
+            return False, "写入失败：%s" % e
+        return True, ""
+
+    _SECRET_KEY_RE = re.compile(r"key|token|secret|passw|^ak$|^sk$", re.I)
+
+    MASK = "••••••••"
 
     def _public_cfg(self, cfg):
-        """非可信请求脱敏：API Key 仅回掩码。"""
-        if self._is_trusted():
-            return cfg
+        """对外配置一律脱敏：API Key / 模组密钥 / 管理密码仅回掩码。
+
+        公开数据接口（/api/status、/api/config、/api/modules）永远返回脱敏结果，
+        与发起者身份无关（回环 / 局域网 / 网关一视同仁）——避免本机任意进程
+        通过 127.0.0.1:<端口> 套取密钥。设置页（管理员）改走 GET /api/settings
+        取完整配置。
+        """
         cfg = json.loads(json.dumps(cfg))
         if cfg.get("qweather_key"):
-            cfg["qweather_key"] = "••••••••"
+            cfg["qweather_key"] = self.MASK
+        if cfg.get("admin_password"):
+            cfg["admin_password"] = self.MASK
+        ext = cfg.get("ext_modules")
+        if isinstance(ext, dict):
+            for mc in ext.values():
+                conf = mc.get("config") if isinstance(mc, dict) else None
+                if isinstance(conf, dict):
+                    for k in list(conf):
+                        if self._SECRET_KEY_RE.search(str(k)) \
+                                and conf[k] not in ("", None, False):
+                            conf[k] = self.MASK
         return cfg
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
@@ -148,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _deny_local_only(self):
         self._send_json(403, {"ok": False,
-                              "error": "设置页与管理接口仅限本机访问"
+                              "error": "设置页与管理接口仅限管理员"
                                        "（请通过飞牛桌面应用入口访问）"})
 
     def _read_body(self, limit=8 * 1024 * 1024):
@@ -198,98 +318,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- framebuffer 信息与预览 ----
     def _fb_restart(self):
-        """设置变更后重启显示器渲染进程（启用时拉起，关闭时仅清理）。"""
-        pid_file = os.path.join(self.var_dir, "fb.pid")
-
-        def _scan_renderers():
-            # pid 文件可能过期（手动拉起/升级遗留），按进程表全量清理
-            found = []
-            me = os.getpid()
-            try:
-                names = os.listdir("/proc")
-            except OSError:
-                return found
-            for name in names:
-                if not name.isdigit() or int(name) == me:
-                    continue
-                try:
-                    with open("/proc/%s/cmdline" % name, "rb") as f:
-                        cmd = f.read().replace(b"\x00", b" ").decode(
-                            "utf-8", "replace")
-                except OSError:
-                    continue
-                if "fb_render.py" in cmd:
-                    found.append(int(name))
-            return found
-
-        def _reap():
-            try:
-                os.waitpid(-1, os.WNOHANG)
-            except (ChildProcessError, OSError):
-                pass
-
-        def _log(msg):
-            # 诊断写入 fb.log：真机上排障时 cat var/fb.log 即可看到重启过程
-            try:
-                with open(os.path.join(self.var_dir, "fb.log"), "a",
-                          encoding="utf-8") as f:
-                    f.write("[backend %s] %s\n"
-                            % (time.strftime("%m-%d %H:%M:%S"), msg))
-            except OSError:
-                pass
-
-        old_pids = _scan_renderers()
-        for pid in old_pids:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        deadline = time.time() + 2
-        while time.time() < deadline:
-            _reap()
-            if not _scan_renderers():
-                break
-            time.sleep(0.1)
-        for pid in _scan_renderers():
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        _reap()
-        try:
-            os.unlink(pid_file)
-        except OSError:
-            pass
-        if old_pids:
-            _log("restart: 已终止旧渲染进程 %s" % old_pids)
-
-        cfg = self.config.get()
-        if not cfg.get("fb_enabled") or not os.path.exists("/dev/fb0"):
-            _log("restart: 未拉起（fb_enabled=%s, /dev/fb0=%s）"
-                 % (cfg.get("fb_enabled"), os.path.exists("/dev/fb0")))
-            return
-        fb_bin = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "fb_render.py")
-        if not os.path.isfile(fb_bin):
-            _log("restart: 未拉起（缺少 %s）" % fb_bin)
-            return
-        port = self.http_port
-        log_path = os.path.join(self.var_dir, "fb.log")
-        try:
-            log = open(log_path, "ab")
-            proc = subprocess.Popen(
-                [sys.executable, fb_bin, "--fb", "/dev/fb0",
-                 "--api", "http://127.0.0.1:%d" % port],
-                stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                start_new_session=True)
-            log.close()
-        except OSError as e:
-            _log("restart: 拉起失败 %r" % e)
-            return
-        _log("restart: 已拉起渲染进程 pid=%d (%s)"
-             % (proc.pid, sys.executable))
-        with open(pid_file, "w") as f:
-            f.write(str(proc.pid))
+        restart_fb_renderer(self.config, self.var_dir, self.http_port)
 
     def _fb_info(self):
         base = "/sys/class/graphics/fb0"
@@ -331,6 +360,15 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- GET ----
     def do_GET(self):
+        # 网关入口的 url 不带尾斜杠（注册要求 url==gatewayPrefix），
+        # 但页面内相对路径需要目录形态，此处 302 补齐
+        if self.gateway_prefix and self.path.split("?", 1)[0] == self.gateway_prefix:
+            self.send_response(302)
+            self.send_header("Location", self.gateway_prefix + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.path = self._strip_gateway_prefix(self.path)
         path = self.path.split("?", 1)[0].split("#", 1)[0]
         if path == "/api/status":
             cfg = self.config.get()
@@ -364,18 +402,82 @@ class Handler(BaseHTTPRequestHandler):
                                   "config": self._public_cfg(cfg)})
             return
 
-        # ---- 管理面：仅限可信来源（本机回环） ----
-        if not self._is_trusted():
+        # ---- 管理面：网关管理员（X-Trim-Isadmin）或本机回环（Host 须为本机） ----
+        if not self._is_admin():
             if path == "/settings" or path.startswith("/settings/") or \
                     path.startswith("/api/fb/") or path.startswith("/api/ext/") or \
+                    path.startswith("/api/photos/") or \
                     path == "/api/settings":
                 self._deny_local_only()
                 return
 
+        if path == "/api/settings":
+            # 管理员专用：读取完整配置（含明文密钥）供设置页编辑。
+            # 公开数据接口 /api/status、/api/config、/api/modules 始终脱敏。
+            self._send_json(200, {"ok": True, "config": self.config.get()})
+            return
         if path == "/settings":
             return self._serve_static("/settings.html")
+        if path == "/fb" or path == "/fb/":
+            return self._serve_static("/fb.html")
         if path == "/api/fb/info":
             self._send_json(200, {"ok": True, "fb": self._fb_info()})
+            return
+        if path == "/api/fb/boot":
+            # 直接探测真相：chrome 二进制在位 + 渲染进程在跑，不依赖状态文件
+            # （状态文件只在 fb_render 生命周期内有效，进程没起过就是空）
+            var_dir = self.var_dir
+            chrome = None
+            cands = [os.path.join(var_dir, "chrome",
+                                  "chrome-headless-shell-linux64",
+                                  "chrome-headless-shell")]
+            import shutil as _shutil
+            cands += [_shutil.which(n) for n in
+                      ("chrome-headless-shell", "chromium", "google-chrome")]
+            env_chrome = os.environ.get("FB_CHROME")
+            if env_chrome:
+                cands.insert(0, env_chrome)
+            for c in cands:
+                if c and os.path.isfile(c) and os.access(c, os.X_OK):
+                    chrome = c
+                    break
+            renderer = False
+            try:
+                for name in os.listdir("/proc"):
+                    if not name.isdigit():
+                        continue
+                    try:
+                        with open("/proc/%s/cmdline" % name, "rb") as f:
+                            cmd = f.read().replace(b"\x00", b" ").decode(
+                                "utf-8", "replace")
+                    except OSError:
+                        continue
+                    if "fb_render.py" in cmd:
+                        renderer = True
+                        break
+            except OSError:
+                pass
+            boot = {}
+            try:
+                bp = os.path.join(var_dir, "boot_state.json")
+                with open(bp, "r", encoding="utf-8") as f:
+                    boot = json.load(f)
+            except (OSError, ValueError):
+                pass
+            if boot.get("stage") == "error":
+                state = "error"
+            elif renderer or boot.get("stage") == "ready":
+                state = "ready"                # 渲染管线已跑起来（fb_render 写的终态）
+            elif boot.get("stage") in ("download", "extract", "probe"):
+                state = boot["stage"]          # 后端 ensure 线程正在下载/解压
+            elif chrome or boot.get("stage") == "chrome-ready":
+                state = "chrome-ready"
+            else:
+                state = "pending"
+            self._send_json(200, {"ok": True, "state": state,
+                                  "boot": dict(boot, state=state),
+                                  "chrome": bool(chrome),
+                                  "renderer": renderer})
             return
         if path == "/api/fb/dump.png":
             png = self._fb_dump_png()
@@ -397,18 +499,68 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ext/keys":
             self._send_json(200, {"ok": True, "keys": self.ext.keys()})
             return
+        if path == "/api/photos/current":
+            pp = self._photo_path()
+            if pp is None:
+                self._send_json(404, {"ok": False, "error": "尚未上传相册图片"})
+                return
+            ctype = {"jpg": "image/jpeg", "jpeg": "image/jpeg",
+                     "png": "image/png", "webp": "image/webp"}.get(
+                         os.path.splitext(pp)[1].lower().lstrip("."),
+                         "application/octet-stream")
+            try:
+                with open(pp, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self._send_json(404, {"ok": False, "error": "图片读取失败"})
+                return
+            self._send(200, body, ctype=ctype)
+            return
+        if path == "/api/photos/info":
+            mode = self.config.get().get("album_mode")
+            self._send_json(200, {"ok": True,
+                                  "exists": self._photo_path() is not None,
+                                  "mode": mode})
+            return
 
         rel = path if path != "/" else "/index.html"
         self._serve_static(rel)
 
     # ---- POST / DELETE ----
     def do_POST(self):
+        self.path = self._strip_gateway_prefix(self.path)
         path = self.path.split("?", 1)[0]
-        if not self._is_trusted():
+        if path == "/api/login":
+            obj = self._read_json()
+            pw = str((obj or {}).get("password") or "")
+            configured = self.config.get().get("admin_password") or ""
+            if not configured:
+                self._send_json(400, {"ok": False,
+                                      "error": "未设置管理密码（请经 SSH 隧道访问设置页设置）"})
+                return
+            import hmac as _hmac
+            if not _hmac.compare_digest(pw, configured):
+                self._send_json(403, {"ok": False, "error": "管理密码错误"})
+                return
+            self._send_json(200, {"ok": True, "token": self._admin_token()})
+            return
+        if not self._is_admin():
             if path == "/api/settings" or path == "/api/config" or \
-                    path.startswith("/api/ext/"):
+                    path.startswith("/api/ext/") or path.startswith("/api/photos/"):
                 self._deny_local_only()
                 return
+        if path == "/api/photos/upload":
+            from urllib.parse import parse_qs
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            ext = (q.get("ext") or [""])[0]
+            data = self._read_body(10 * 1024 * 1024 + 1024)
+            if data is None:
+                self._send_json(400, {"ok": False, "error": "无效的图片数据"})
+                return
+            ok, err = self._photo_upload(data, ext)
+            self._send_json(200 if ok else 400,
+                            {"ok": ok, "error": err} if not ok else {"ok": True})
+            return
         if path == "/api/settings" or path == "/api/config":
             patch = self._read_json()
             if patch is None:
@@ -491,8 +643,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(405, {"ok": False, "error": "Method Not Allowed"})
 
     def do_DELETE(self):
+        self.path = self._strip_gateway_prefix(self.path)
         path = self.path.split("?", 1)[0]
-        if not self._is_trusted():
+        if not self._is_admin():
             self._deny_local_only()
             return
         if path == "/api/ext/keys":
@@ -503,4 +656,111 @@ class Handler(BaseHTTPRequestHandler):
             self.ext.keys_delete(str(obj["key_id"]))
             self._send_json(200, {"ok": True})
             return
+        if path == "/api/photos/current":
+            pp = self._photo_path()
+            if pp is not None:
+                try:
+                    os.unlink(pp)
+                except OSError:
+                    pass
+            self._send_json(200, {"ok": True})
+            return
         self._send_json(405, {"ok": False, "error": "Method Not Allowed"})
+
+
+def restart_fb_renderer(config, var_dir, port):
+    """重启显示器渲染进程（模块级，供设置接口与配置看门狗共用）：
+    启用时拉起，关闭时仅清理。"""
+    pid_file = os.path.join(var_dir, "fb.pid")
+
+    def _scan_renderers():
+        # pid 文件可能过期（手动拉起/升级遗留），按进程表全量清理
+        found = []
+        me = os.getpid()
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return found
+        for name in names:
+            if not name.isdigit() or int(name) == me:
+                continue
+            try:
+                with open("/proc/%s/cmdline" % name, "rb") as f:
+                    cmd = f.read().replace(b"\x00", b" ").decode(
+                        "utf-8", "replace")
+            except OSError:
+                continue
+            if "fb_render.py" in cmd:
+                found.append(int(name))
+        return found
+
+    def _reap():
+        try:
+            os.waitpid(-1, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            pass
+
+    def _log(msg):
+        # 诊断写入 fb.log：真机上排障时 cat var/fb.log 即可看到重启过程
+        try:
+            with open(os.path.join(var_dir, "fb.log"), "a",
+                      encoding="utf-8") as f:
+                f.write("[backend %s] %s\n"
+                        % (time.strftime("%m-%d %H:%M:%S"), msg))
+        except OSError:
+            pass
+
+    old_pids = _scan_renderers()
+    for pid in old_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        _reap()
+        if not _scan_renderers():
+            break
+        time.sleep(0.1)
+    for pid in _scan_renderers():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    _reap()
+    try:
+        os.unlink(pid_file)
+    except OSError:
+        pass
+    if old_pids:
+        _log("restart: 已终止旧渲染进程 %s" % old_pids)
+
+    cfg = config.get()
+    if not cfg.get("fb_enabled") or not os.path.exists("/dev/fb0"):
+        _log("restart: 未拉起（fb_enabled=%s, /dev/fb0=%s）"
+             % (cfg.get("fb_enabled"), os.path.exists("/dev/fb0")))
+        return
+    fb_bin = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "fb_render.py")
+    if not os.path.isfile(fb_bin):
+        _log("restart: 未拉起（缺少 %s）" % fb_bin)
+        return
+    log_path = os.path.join(var_dir, "fb.log")
+    try:
+        log = open(log_path, "ab")
+        env = dict(os.environ)
+        env["TRIM_PKGVAR"] = var_dir
+        env["TRIM_PKGETC"] = os.path.dirname(getattr(config, "path", "") or "")
+        proc = subprocess.Popen(
+            [python_exe(), fb_bin, "--fb", "/dev/fb0",
+             "--api", "http://127.0.0.1:%d" % port],
+            stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+            env=env, start_new_session=True)
+        log.close()
+    except OSError as e:
+        _log("restart: 拉起失败 %r" % e)
+        return
+    _log("restart: 已拉起渲染进程 pid=%d (%s)"
+         % (proc.pid, python_exe()))
+    with open(pid_file, "w") as f:
+        f.write(str(proc.pid))

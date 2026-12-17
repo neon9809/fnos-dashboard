@@ -26,6 +26,7 @@ class Stats:
         self._cpu_last = None            # (total, idle)
         self._core_last = {}             # idx -> (total, idle)
         self._net_last = {}              # name -> (rx, tx, monotonic)
+        self._io_last = None             # (monotonic, disk -> (rsec, wsec))
         self._host = self._read_host()
         self._cpu_model = self._read_cpu_model()
 
@@ -33,6 +34,34 @@ class Stats:
     def _cpu(self):
         total = None
         cores = {}
+        freqs = []          # 每核当前频率 MHz（取不到为 0）
+        try:
+            with open("/proc/cpuinfo", "r") as f:
+                cur_mhz = None
+                for line in f:
+                    if line.startswith("processor"):
+                        if cur_mhz is not None:
+                            freqs.append(cur_mhz)
+                        cur_mhz = 0.0
+                    elif line.startswith("cpu MHz"):
+                        try:
+                            cur_mhz = float(line.split(":", 1)[1].strip())
+                        except ValueError:
+                            cur_mhz = 0.0
+                if cur_mhz is not None:
+                    freqs.append(cur_mhz)
+        except (OSError, ValueError):
+            pass
+        if not freqs:
+            # cpufreq 兑底（单位 kHz）
+            freqs = []
+            for i in range(256):
+                try:
+                    with open("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq"
+                              % i, "r") as f:
+                        freqs.append(int(f.read().strip()) / 1000.0)
+                except (OSError, ValueError):
+                    break
         try:
             with open("/proc/stat", "r") as f:
                 for line in f:
@@ -82,8 +111,31 @@ class Stats:
             "usage": usage,
             "cores": core_usage,
             "core_count": len(cores),
+            "freqs": [round(f, 0) for f in freqs[:len(cores)]] or None,
+            "core_temps": self._core_temps(),
             "load": load,
         }
+
+    def _core_temps(self):
+        """每核温度：coretemp 类 hwmon 的「Core N」标签映射核号。"""
+        out = {}
+        for inp in sorted(glob.glob("/sys/class/hwmon/hwmon*/temp*_input")):
+            try:
+                lab = inp.replace("_input", "_label")
+                if not os.path.exists(lab):
+                    continue
+                with open(lab, "r") as f:
+                    label = f.read().strip()
+                m = re.fullmatch(r"Core\s+(\d+)", label, re.I)
+                if not m:
+                    continue
+                with open(inp, "r") as f:
+                    t = int(f.read().strip()) / 1000.0
+                if -40.0 < t < 150.0:
+                    out[int(m.group(1))] = round(t, 1)
+            except (OSError, ValueError):
+                continue
+        return out
 
     def _memory(self):
         mi = {}
@@ -100,6 +152,7 @@ class Stats:
             pass
         total = mi.get("MemTotal", 0) * 1024
         avail = mi.get("MemAvailable", mi.get("MemFree", 0)) * 1024
+        cached = mi.get("Cached", 0) * 1024
         used = max(0, total - avail)
         swap_total = mi.get("SwapTotal", 0) * 1024
         swap_used = max(0, swap_total - mi.get("SwapFree", 0) * 1024)
@@ -107,6 +160,7 @@ class Stats:
             "total": total,
             "used": used,
             "available": avail,
+            "cached": cached,
             "usage": round(used / total * 100, 1) if total else 0.0,
             "swap_total": swap_total,
             "swap_used": swap_used,
@@ -205,6 +259,45 @@ class Stats:
                       if not i["name"].startswith(("veth", "br-", "docker", "virbr"))]
         return {"ifaces": ifaces[:8]}
 
+    def _disk_io(self):
+        """整盘读写速率（/proc/diskstats 差分，扇区×512 字节）。"""
+        now = time.monotonic()
+        cur = {}
+        try:
+            with open("/proc/diskstats", "r") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 14:
+                        continue
+                    name = parts[2]
+                    # 只统计整盘：显式白名单排除分区/环回/软 RAID 等
+                    if not re.fullmatch(
+                            r"(sd[a-z]+|hd[a-z]+|vd[a-z]+|xvd[a-z]+"
+                            r"|nvme\d+n\d+|mmcblk\d+)", name):
+                        continue
+                    try:
+                        cur[name] = (int(parts[5]), int(parts[9]))  # 读/写扇区累计
+                    except (ValueError, IndexError):
+                        continue
+        except (OSError, ValueError):
+            pass
+        out = {}
+        with self._lock:
+            prev = self._io_last
+            self._io_last = (now, cur)
+        if prev and now > prev[0]:
+            dt = now - prev[0]
+            for name, (r, w) in cur.items():
+                pr, pw = prev[1].get(name, (r, w))
+                rb = max(0, r - pr) * 512.0 / dt
+                wb = max(0, w - pw) * 512.0 / dt
+                out[name] = {"read_bps": round(rb, 1), "write_bps": round(wb, 1)}
+        rows = sorted(out.items(),
+                      key=lambda kv: -(kv[1]["read_bps"] + kv[1]["write_bps"]))
+        return {"disks": [dict(name=k, **v) for k, v in rows[:8]],
+                "total_read_bps": round(sum(v["read_bps"] for _, v in rows), 1),
+                "total_write_bps": round(sum(v["write_bps"] for _, v in rows), 1)}
+
     def _temps(self):
         temps = []
         for inp in sorted(glob.glob("/sys/class/hwmon/hwmon*/temp*_input")):
@@ -251,10 +344,15 @@ class Stats:
                     except OSError:
                         pass
                 temps.append({"label": typ, "chip": typ, "celsius": round(c, 1)})
-        # 去重并让 CPU 相关传感器排前
+        # 去重：同名传感器（双路 CPU 同名 Core）追加序号后缀，避免列表重名
+        label_n = {}
         uniq = []
         seen = set()
         for t in temps:
+            lbl = t["label"]
+            label_n[lbl] = label_n.get(lbl, 0) + 1
+            if label_n[lbl] > 1:
+                t = dict(t, label=("%s·%d" % (lbl[:12], label_n[lbl])))
             key = (t["label"], t["celsius"])
             if key not in seen:
                 seen.add(key)
@@ -325,6 +423,7 @@ class Stats:
             "cpu": cpu,
             "memory": self._memory(),
             "disks": self._disks(),
+            "disk_io": self._disk_io(),
             "net": self._net(),
             "temps": self._temps(),
         }

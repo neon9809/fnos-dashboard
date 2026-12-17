@@ -1,6 +1,6 @@
 #!/bin/bash
 # 更新后：确保配置文件存在（用户配置在升级时由系统经 etc 保留）
-APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
+APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 CFG_FILE="${ETC_DIR}/config.json"

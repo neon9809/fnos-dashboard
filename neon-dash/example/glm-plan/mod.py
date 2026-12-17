@@ -33,11 +33,22 @@ def _get_json(url, api_key):
     })
     try:
         with urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+            return json.loads(resp.read().decode("utf-8", "replace")), ""
     except HTTPError as e:
-        raise RuntimeError("HTTP %s" % e.code)
+        body = ""
+        try:
+            body = e.read().decode("utf-8", "replace")[:120]
+        except Exception:
+            pass
+        return None, "HTTP %s %s" % (e.code, body)
     except URLError as e:
-        raise RuntimeError("网络错误：%s" % e.reason)
+        reason = getattr(e, "reason", None)
+        errno = getattr(reason, "errno", None)
+        hint = {13: "网络出口被拒绝（防火墙/代理拦截了 NAS 的外网访问）"}.get(errno)
+        from urllib.parse import urlparse as _up
+        host = _up(url).hostname or url
+        return None, "网络错误(%s)：%s%s" % (host, reason,
+                                            ("（%s）" % hint) if hint else "")
 
 
 def _num(v):
@@ -68,11 +79,13 @@ def get_payload(config: dict) -> dict:
         return {"title": title, "error": "未配置 API Key"}
 
     try:
-        body = _get_json(base + QUOTA_PATH, api_key)
+        body, err = _get_json(base + QUOTA_PATH, api_key)
     except Exception as e:
         return {"title": title, "error": str(e)[:80]}
+    if err:
+        return {"title": title, "error": err[:80]}
     if body.get("success") is False:
-        return {"title": title, "error": str(body.get("msg") or "接口返回错误")[:60]}
+        return {"title": title, "error": str(body.get("msg") or body.get("error") or "接口返回错误")[:80]}
 
     data = body.get("data") if isinstance(body.get("data"), (dict, list)) else body
     limits = data.get("limits") if isinstance(data, dict) else data
@@ -83,7 +96,8 @@ def get_payload(config: dict) -> dict:
     subtitle = "套餐 %s · 更新 %s" % (level or "-", time.strftime("%H:%M")) \
         if level else "更新 %s" % time.strftime("%H:%M")
 
-    lines, bars, resets = [], [], []
+    lines, bars, resets, errs = [], [], [], []
+    windows = []
     for item in limits:
         if not isinstance(item, dict):
             continue
@@ -95,13 +109,18 @@ def get_payload(config: dict) -> dict:
             pct = None
         resets_at = _fmt_reset(item.get("nextResetTime")
                                or item.get("next_reset_time"))
+        try:
+            reset_ms = float(item.get("nextResetTime") or 0)
+        except (TypeError, ValueError):
+            reset_ms = 0
+        remain_s = max(0, int(reset_ms / 1000.0 - time.time())) if reset_ms else 0
         usage_total = _num(item.get("usage"))
         used = _num(item.get("currentValue") or item.get("current_value"))
         remaining = _num(item.get("remaining"))
 
         if itype in ("TOKENS_LIMIT", "CREDIT_LIMIT"):
             unit = item.get("unit")
-            name = "5小时窗口" if unit == 3 else \
+            name = "5 小时窗口" if unit == 3 else \
                 "周窗口" if unit == 6 else "窗口（unit=%s）" % unit
             detail = ("%g / %g" % (used, usage_total)
                       if used is not None and usage_total else None)
@@ -114,6 +133,12 @@ def get_payload(config: dict) -> dict:
             bars.append([name, pct])
             if resets_at:
                 resets.append(resets_at)
+            windows.append({"label": name, "pct": pct, "remain_s": remain_s,
+                            "reset_at": resets_at,
+                            "span_s": 18000 if unit == 3 else 604800,
+                            "used": "%g" % used if used is not None else "",
+                            "total": "%g" % usage_total if usage_total else "",
+                            "unit": "tokens"})
         elif itype == "TIME_LIMIT":
             # MCP / 联网搜索等工具的月度次数额度
             total = usage_total or 0
@@ -141,7 +166,18 @@ def get_payload(config: dict) -> dict:
     return {
         "title": title,
         "subtitle": subtitle[:36],
+        "windows": windows,
         "lines": lines[:8],
         "bars": bars[:4],
         "text": ("最近重置 " + " · ".join(resets[:2])) if resets else "",
     }
+
+# 显示模式声明：Plan 类模组固定半宽拼卡（含报错时也保持半宽，不掉进全宽 legacy 页）
+_orig_get_payload = get_payload
+
+
+def get_payload(config: dict) -> dict:
+    d = _orig_get_payload(config)
+    if isinstance(d, dict):
+        d.setdefault("layout", "half")
+    return d

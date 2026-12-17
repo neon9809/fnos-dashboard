@@ -1,3 +1,8 @@
 #!/bin/bash
-# 卸载前：无特殊处理（var 与 shares 由系统保留）
+# 卸载前：把卸载向导的数据处理选择记录到 var 下标记文件。
+# uninstall_callback 若拿不到向导环境变量（不同系统版本注入方式可能有差异），
+# 可回退读取此文件；callback 读取后会立即删除它（keep 时也不残留）。
+if [ -n "${TRIM_PKGVAR:-}" ] && [ -d "${TRIM_PKGVAR}" ] && [ -n "${wizard_purge_data:-}" ]; then
+    printf '%s' "$wizard_purge_data" > "${TRIM_PKGVAR}/.uninstall_choice" 2>/dev/null || true
+fi
 exit 0

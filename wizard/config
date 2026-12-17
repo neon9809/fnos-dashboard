@@ -8,7 +8,7 @@
             },
             {
                 "type": "select",
-                "field": "theme",
+                "field": "wizard_theme",
                 "label": "显示主题",
                 "options": [
                     { "label": "午夜蓝（默认）", "value": "midnight" },
@@ -22,7 +22,7 @@
             },
             {
                 "type": "select",
-                "field": "refresh",
+                "field": "wizard_refresh",
                 "label": "面板刷新间隔",
                 "options": [
                     { "label": "1 秒", "value": "1" },
@@ -35,7 +35,7 @@
             },
             {
                 "type": "select",
-                "field": "rotate_seconds",
+                "field": "wizard_rotate_seconds",
                 "label": "显示器页面轮换间隔",
                 "options": [
                     { "label": "10 秒", "value": "10" },
@@ -47,13 +47,13 @@
             },
             {
                 "type": "switch",
-                "field": "celsius",
+                "field": "wizard_celsius",
                 "label": "温度使用摄氏度（关闭后为华氏度）",
                 "initValue": "true"
             },
             {
                 "type": "switch",
-                "field": "fb_enabled",
+                "field": "wizard_fb_enabled",
                 "label": "启用显示器输出（/dev/fb0）",
                 "initValue": "true"
             }

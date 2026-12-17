@@ -16,7 +16,7 @@ var PRESET_ACCENTS = [
   "#f59e0b", "#fb7185", "#ec4899", "#a78bfa", "#f43f5e", "#94a3b8"
 ];
 var CARD_LABELS = {
-  cpu: "CPU", memory: "内存", disk: "存储空间",
+  cpu: "CPU", memory: "内存", disk: "存储空间", diskio: "磁盘 IO",
   network: "网络", temperature: "温度", info: "系统信息"
 };
 var VERIFY_BADGE = {
@@ -218,6 +218,57 @@ function renderIndexCheckboxes() {
   });
 }
 
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+  });
+}
+
+function renderChromeBoot() {
+  var el = document.getElementById("chrome-boot");
+  api("GET", "api/fb/boot").then(function (d) {
+    var line, bar = "";
+    var st = d.state || (d.boot && d.boot.state) || "";
+    if (st === "error") {
+      line = "失败：" + (d.boot && d.boot.error ? esc(d.boot.error) : "未知原因")
+        + "（修复后重启应用重试）";
+    } else if (st === "ready") {
+      line = "渲染内核就绪，显示器运行中";
+    } else if (st === "chrome-ready") {
+      line = "渲染内核就绪 ✓";
+    } else if (st === "download") {
+      line = "正在下载渲染内核 " + (d.boot.pct || 0) + "%（约 120MB，仅首次）";
+      bar = '<div style="height:8px;border-radius:4px;background:var(--brd);margin-top:6px;overflow:hidden">'
+        + '<div style="width:' + (d.boot.pct || 0) + '%;height:100%;background:var(--accent)"></div></div>';
+    } else if (st === "extract") {
+      line = "正在解压渲染内核…";
+    } else if (st === "probe") {
+      line = "正在检查渲染内核…";
+    } else if (d.renderer) {
+      line = "渲染进程运行中";
+    } else {
+      line = "正在准备渲染内核…（约 120MB，仅首次启动时下载）";
+    }
+    el.innerHTML = line + bar;
+    /* 只要还没到终态（就绪/运行中）就持续刷新——此前 pending 态不轮询，
+       页面若在状态写入前加载就会永远停在「待初始化」 */
+    if (!(st === "ready" || st === "chrome-ready" || d.renderer))
+      setTimeout(renderChromeBoot, 1500);
+  }).catch(function () { el.innerHTML = "状态读取失败。"; });
+}
+
+function renderPhoto() {
+  var img = document.getElementById("photo-preview");
+  api("GET", "api/photos/info").then(function (d) {
+    if (d.exists) {
+      img.src = "api/photos/current?t=" + Date.now();
+      img.classList.remove("hidden");
+    } else {
+      img.classList.add("hidden");
+    }
+  }).catch(function () { img.classList.add("hidden"); });
+}
+
 function renderExtModules() {
   var wrap = document.getElementById("ext-list");
   wrap.textContent = "";
@@ -373,17 +424,24 @@ function renderKeys() {
       name.textContent = k.name || "未命名";
       var code = document.createElement("code");
       code.textContent = k.key_id;
-      var del = document.createElement("button");
-      del.className = "btn-mini";
-      del.textContent = "移除";
-      del.addEventListener("click", function () {
-        api("DELETE", "api/ext/keys", { key_id: k.key_id })
-          .then(renderKeys)
-          .catch(function (e) { toast("移除失败：" + e.message, false); });
-      });
       item.appendChild(name);
       item.appendChild(code);
-      item.appendChild(del);
+      if (k.builtin) {
+        var tag = document.createElement("code");
+        tag.textContent = "内置";
+        tag.title = "随应用内置的信任密钥，不可移除";
+        item.appendChild(tag);
+      } else {
+        var del = document.createElement("button");
+        del.className = "btn-mini";
+        del.textContent = "移除";
+        del.addEventListener("click", function () {
+          api("DELETE", "api/ext/keys", { key_id: k.key_id })
+            .then(renderKeys)
+            .catch(function (e) { toast("移除失败：" + e.message, false); });
+        });
+        item.appendChild(del);
+      }
       wrap.appendChild(item);
     });
   });
@@ -413,7 +471,8 @@ function save() {
     qweather_key: state.qweather_key,
     weather_location: state.weather_location,
     qweather_indices: state.qweather_indices,
-    ext_modules: state.ext_modules
+    ext_modules: state.ext_modules,
+    album_mode: state.album_mode || "filler"
   }).then(function () {
     st.className = "ok";
     st.textContent = "已保存，约 2 秒内同步到显示屏";
@@ -530,13 +589,36 @@ function bindUI() {
       }).catch(function (e) { toast("添加失败：" + e.message, false); });
   });
 
+  document.getElementById("file-photo").addEventListener("change", function () {
+    var f = this.files[0];
+    this.value = "";
+    if (!f) return;
+    var ext = (f.name.split(".").pop() || "").toLowerCase();
+    f.arrayBuffer().then(function (buf) {
+      return api("POST", "api/photos/upload?ext=" + encodeURIComponent(ext),
+                 new Uint8Array(buf), true);
+    }).then(function () {
+      toast("相册图片已上传", true);
+      renderPhoto();
+    }).catch(function (e) { toast("上传失败：" + e.message, false); });
+  });
+  document.getElementById("btn-photo-del").addEventListener("click", function () {
+    api("DELETE", "api/photos/current", {}).then(function () {
+      toast("已删除相册图片", true);
+      renderPhoto();
+    }).catch(function (e) { toast("删除失败：" + e.message, false); });
+  });
+  document.getElementById("set-album-mode").addEventListener("change", function () {
+    state.album_mode = this.value;
+  });
+
   document.getElementById("btn-save").addEventListener("click", save);
   document.getElementById("preview-refresh").addEventListener("click", refreshPreview);
   document.getElementById("preview-auto").addEventListener("change", restartPreviewTimer);
 }
 
 function boot() {
-  api("GET", "api/config").then(function (data) {
+  api("GET", "api/settings").then(function (data) {
     state = JSON.parse(JSON.stringify(data.config));
     renderThemes();
     renderSwatches();
@@ -548,6 +630,9 @@ function boot() {
     document.getElementById("set-inches").value = String(state.screen_inches);
     renderSeg();
     bindBuiltinMods();
+    document.getElementById("set-album-mode").value = state.album_mode || "filler";
+    renderPhoto();
+    renderChromeBoot();
     renderExtModules();
     renderKeys();
   }).catch(function (e) {

@@ -1,0 +1,21 @@
+[
+  {
+    "stepTitle": "卸载选项",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "默认卸载会保留您的数据（显示配置、已安装的 .neon-dash 模组、相册图片与日志），重新安装后自动恢复。若不再使用本应用，可选择清除全部数据。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_purge_data",
+        "label": "应用数据处理",
+        "options": [
+          { "label": "保留数据（默认，重装后恢复现状）", "value": "keep" },
+          { "label": "清除全部数据（配置 / 模组 / 相册 / 日志，不可恢复）", "value": "purge" }
+        ],
+        "initValue": "keep"
+      }
+    ]
+  }
+]

@@ -15,8 +15,8 @@ var THEMES = [
 ];
 
 var cfg = { theme: "midnight", accent: "", refresh: 2, temp_unit: "C",
-            cards: { cpu: true, memory: true, disk: true, network: true,
-                     temperature: true, info: true } };
+            cards: { cpu: true, memory: true, disk: true, diskio: true,
+                     network: true, temperature: true, info: true } };
 var timer = null;
 var cpuHist = [], downHist = [], upHist = [];
 var lastStats = null;
@@ -53,8 +53,8 @@ function normalizeCfg(c) {
   if (typeof c.accent !== "string" || !/^#[0-9a-fA-F]{6}$/.test(c.accent)) c.accent = "";
   c.refresh = Math.min(60, Math.max(1, parseInt(c.refresh, 10) || 2));
   if (c.temp_unit !== "C" && c.temp_unit !== "F") c.temp_unit = "C";
-  var cards = { cpu: true, memory: true, disk: true, network: true,
-                temperature: true, info: true };
+  var cards = { cpu: true, memory: true, disk: true, diskio: true,
+                network: true, temperature: true, info: true };
   if (c.cards) for (var k in cards) if (k in c.cards) cards[k] = !!c.cards[k];
   c.cards = cards;
   return c;
@@ -155,6 +155,50 @@ function renderDisks(disks) {
     fill.className = "bar-fill" + (d.usage >= 85 ? " warn" : "");
     fill.style.width = Math.min(100, d.usage) + "%";
     bar.appendChild(fill);
+    vol.appendChild(top);
+    vol.appendChild(bar);
+    list.appendChild(vol);
+  });
+}
+
+function renderDiskIO(io) {
+  var list = document.getElementById("diskio-list");
+  var count = document.getElementById("diskio-count");
+  if (!list) return;
+  var rows = (io && io.disks) || [];
+  if (count) count.textContent = rows.length ? "共 " + rows.length + " 块盘" : "暂无 IO 数据";
+  list.textContent = "";
+  if (!rows.length) {
+    var empty = document.createElement("div");
+    empty.className = "vol-detail";
+    empty.textContent = "暂无磁盘读写活动";
+    list.appendChild(empty);
+    return;
+  }
+  rows.forEach(function (d) {
+    var vol = document.createElement("div");
+    vol.className = "vol";
+    var top = document.createElement("div");
+    top.className = "vol-top";
+    var mount = document.createElement("span");
+    mount.className = "vol-mount";
+    mount.textContent = d.name;
+    var detail = document.createElement("span");
+    detail.className = "vol-detail";
+    detail.textContent = "读 " + fmtRate(d.read_bps) + " · 写 " + fmtRate(d.write_bps);
+    top.appendChild(mount);
+    top.appendChild(detail);
+    var total = Math.max(d.read_bps, d.write_bps, 1);
+    var bar = document.createElement("div");
+    bar.className = "bar";
+    var fill = document.createElement("div");
+    fill.className = "bar-fill";
+    fill.style.width = Math.min(100, d.read_bps / total * 100) + "%";
+    var fill2 = document.createElement("div");
+    fill2.className = "bar-fill warn";
+    fill2.style.width = Math.min(100 - (d.read_bps / total * 100), d.write_bps / total * 100) + "%";
+    bar.appendChild(fill);
+    bar.appendChild(fill2);
     vol.appendChild(top);
     vol.appendChild(bar);
     list.appendChild(vol);
@@ -275,6 +319,7 @@ function render(stats) {
     : "无 Swap";
 
   renderDisks(stats.disks || []);
+  renderDiskIO(stats.disk_io);
 
   var net = stats.net || {};
   var primary = primaryIface(net);

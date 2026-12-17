@@ -10,12 +10,14 @@
 import calendar as _calendar
 import datetime as _dt
 import gzip
-import importlib.util
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -25,7 +27,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import neon_crypto
-from dash_config import _ID_RE
+from dash_config import _ID_RE, python_exe
 
 WEEKDAY_ZH = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -60,7 +62,7 @@ def calendar_payload():
         "year": today.year,
         "month": today.month,
         "day": today.day,
-        "weekday": WEEKDAY_ZH[first_wd],
+        "weekday": WEEKDAY_ZH[today.weekday()],
         "weeks": weeks,
     }
 
@@ -321,13 +323,18 @@ BUILTIN_TRUSTED = [
 ]
 
 
+# 官方 Plan 类模组：固定半宽拼卡。服务端在 payload 上兜底 layout=half——
+# 不依赖模组自身（旧版本模组 / 子进程兜底 error payload 没有 layout 字段），
+# 否则 fb.html 的 buildPages 会把它们归进 legacy 全宽页。
+OFFICIAL_PLAN_IDS = ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan")
+
+
 class ExtModules:
     """var/modules/<id>/ 目录形式管理，安装时完成签名验证。"""
 
     def __init__(self, var_dir, etc_dir):
         self.root = os.path.join(var_dir, "modules")
         self.etc_dir = etc_dir
-        self._mods = {}          # id -> loaded module object
         self._payload = {}       # id -> (ts, payload)
         self._payload_ttl = 30
         self._lock = threading.Lock()
@@ -381,10 +388,15 @@ class ExtModules:
         if "manifest.json" not in names:
             raise ValueError("缺少 manifest.json")
         entries = []
+        total = 0
         for n in names:
             if n.endswith("/"):
                 continue
-            entries.append((n, zf.read(n)))
+            c = zf.read(n)
+            total += len(c)
+            if total > 64 * 1024 * 1024:
+                raise ValueError("包解压总量超过 64MB（疑似 zip 炸弹）")
+            entries.append((n, c))
         manifest = {}
         for n, c in entries:
             if n == "manifest.json":
@@ -434,9 +446,6 @@ class ExtModules:
                       f, ensure_ascii=False)
         shutil.rmtree(mdir, ignore_errors=True)
         os.replace(tmp, mdir)
-        with self._lock:
-            self._mods.pop(mod_id, None)
-            self._payload.pop(mod_id, None)
         manifest["_verify"] = {"status": status, **info}
         return manifest
 
@@ -446,42 +455,97 @@ class ExtModules:
             raise ValueError("模组未安装")
         shutil.rmtree(mdir)
         with self._lock:
-            self._mods.pop(mod_id, None)
             self._payload.pop(mod_id, None)
 
     def payload(self, mod_id, mod_conf):
-        """调用模组 get_payload，带 30s 缓存与异常隔离。"""
+        """调用模组 get_payload，带 30s 缓存与异常隔离。
+
+        模组在独立子进程中执行（neon_mod_runner.py）：15s 超时强杀，
+        崩溃/挂起只影响本次 payload，不拖累后端主进程。"""
         now = time.time()
         with self._lock:
             cached = self._payload.get(mod_id)
             if cached and now - cached[0] < self._payload_ttl:
                 return cached[1]
         mdir = self._mod_dir(mod_id)
+        data = {"title": mod_id, "error": "模组不可用"}
         try:
             with open(os.path.join(mdir, "manifest.json"), "r",
                       encoding="utf-8") as f:
                 manifest = json.load(f)
-            entry = os.path.join(mdir, manifest.get("entry", "mod.py"))
-            with self._lock:
-                mod = self._mods.get(mod_id)
-            if mod is None:
-                spec = importlib.util.spec_from_file_location(
-                    "neon_mod_" + mod_id, entry)
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                with self._lock:
-                    self._mods[mod_id] = mod
-            data = mod.get_payload(dict(mod_conf))
-            if not isinstance(data, dict):
-                raise ValueError("get_payload 应返回 dict")
+            entry = str(manifest.get("entry", "mod.py"))
+            runner = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "neon_mod_runner.py")
+            proc = subprocess.run(
+                [python_exe(), runner, mdir, entry,
+                 json.dumps(dict(mod_conf))],
+                capture_output=True, timeout=15)
+            out = proc.stdout.decode("utf-8", "replace").strip()
+            parsed = None
+            if out:
+                try:
+                    parsed = json.loads(out)
+                except ValueError:
+                    for line in reversed(out.splitlines()):
+                        try:
+                            parsed = json.loads(line)
+                            break
+                        except ValueError:
+                            continue
+            if isinstance(parsed, dict):
+                data = parsed
+            else:
+                err_lines = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+                err = err_lines[-1].strip() if err_lines else ""
+                data = {"title": mod_id,
+                        "error": (err or "exit %s" % proc.returncode)[:100]}
+        except subprocess.TimeoutExpired:
+            data = {"title": mod_id, "error": "模组执行超时（15s），已终止"}
         except Exception as e:
             data = {"title": mod_id, "error": str(e)[:100]}
+        if mod_id in OFFICIAL_PLAN_IDS and isinstance(data, dict):
+            data.setdefault("layout", "half")   # 官方 Plan 类模组固定半宽（服务端兜底）
         with self._lock:
             self._payload[mod_id] = (now, data)
         return data
 
+    @staticmethod
+    def _pkg_digest(zf):
+        """预装包内容摘要（payload 各文件，排除 signature.json）。"""
+        h = hashlib.sha256()
+        for n in sorted(zf.namelist()):
+            if n.endswith("/") or n == "signature.json":
+                continue
+            h.update(n.encode("utf-8") + b"\0")
+            h.update(zf.read(n) + b"\0")
+        return h.hexdigest()
+
+    @staticmethod
+    def _dir_digest(mdir):
+        """已装模组目录的同样口径摘要（排除 .verify.json）。"""
+        h = hashlib.sha256()
+        found = []
+        for root, dirs, names in os.walk(mdir):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for n in names:
+                rel = os.path.relpath(os.path.join(root, n), mdir)
+                rel = rel.replace(os.sep, "/")
+                if rel == ".verify.json":
+                    continue
+                found.append(rel)
+        for rel in sorted(found):
+            with open(os.path.join(mdir, rel), "rb") as f:
+                h.update(rel.encode("utf-8") + b"\0")
+                h.update(f.read() + b"\0")
+        return h.hexdigest()
+
     def preinstall(self, bundled_dir):
-        """把应用自带（官方签名）的 .neon-dash 预装到本地，版本变化时覆盖。"""
+        """把应用自带（官方签名）的 .neon-dash 预装到本地。
+
+        版本变化或内容变化（同版本重打包）时覆盖；版本同且内容同才跳过。
+        不能只比版本号：改了 example/mod.py 却没 bump 版本时，已装机上会一直
+        留着旧模组、预装包的新代码永远不生效。
+        """
         try:
             files = sorted(f for f in os.listdir(bundled_dir)
                            if f.endswith(".neon-dash"))
@@ -493,6 +557,7 @@ class ExtModules:
                 with zipfile.ZipFile(path) as zf:
                     manifest = json.loads(zf.read("manifest.json")
                                           .decode("utf-8"))
+                    digest = self._pkg_digest(zf)
                 mod_id = str(manifest.get("id", ""))
                 if not _ID_RE.fullmatch(mod_id):
                     continue
@@ -501,8 +566,10 @@ class ExtModules:
                 if os.path.isfile(cur):
                     try:
                         with open(cur, "r", encoding="utf-8") as f:
-                            if json.load(f).get("version") == manifest.get("version"):
-                                continue  # 同版本已预装
+                            same_ver = (json.load(f).get("version")
+                                        == manifest.get("version"))
+                        if same_ver and self._dir_digest(mdir) == digest:
+                            continue  # 同版本且内容一致，已预装
                     except (OSError, ValueError):
                         pass
                 with open(path, "rb") as f:
@@ -541,5 +608,10 @@ class ExtModules:
         return kid
 
     def keys_delete(self, key_id):
+        builtin_ids = {k.get("key_id") for k in BUILTIN_TRUSTED}
+        if key_id in builtin_ids:
+            raise ValueError("内置信任密钥不可移除")
         keys = [k for k in self.keys() if k.get("key_id") != key_id]
-        neon_crypto.save_trusted_keys(self.etc_dir, keys)
+        # 只落盘用户添加的密钥（内置项不写入 etc）
+        neon_crypto.save_trusted_keys(
+            self.etc_dir, [k for k in keys if not k.get("builtin")])

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""按官方 fnpack 格式打包 .fpk（格式规格来自 fpk-sandbox 的逆向文档）。
+"""[已弃用于发布] 按官方 fnpack 格式打包 .fpk（格式规格来自 fpk-sandbox 的逆向文档）。
+
+2026-12 起官方上架要求开发者证书签名包（META-INF/signature.json 等，fnpack V1.3.3+
+的 `fnpack build` 生成），本脚本产出的未签名包仅可用于本地调试与格式对照，
+不能提交开发者中心。CI 已改用 fnpack build；保留本脚本用于离线环境打包与
+可复现构建自检（cmp 两次产物）。
 
 .fpk = gzip(tar)，外层成员按不区分大小写字母序排列：
   app.tgz（置首）、cmd/**、config/**、ICON.PNG、ICON_256.PNG、manifest、wizard/**
@@ -50,7 +55,7 @@ def build_app_tgz(root, mtime):
                                        os.path.relpath(full, base_dir))
                     # fnOS CGI 要求入口脚本带执行权限
                     add_file(tar, full, arc.replace(os.sep, "/"), mtime,
-                             executable=fn.endswith((".cgi", ".sh")))
+                             executable=fn.endswith(".sh"))
     # 安装器要求 app.tgz 是 gzip 压缩的 tar；mtime=0 保证产物可复现
     return gzip.compress(buf.getvalue(), mtime=0)
 
@@ -65,7 +70,7 @@ def _source_mtime():
 
 def main():
     root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
-    out = sys.argv[2] if len(sys.argv) > 2 else "dist/com.fnos.dashboard.fpk"
+    out = sys.argv[2] if len(sys.argv) > 2 else "dist/neon-dashboard.fpk"
     mtime = _source_mtime()
 
     manifest_path = os.path.join(root, "manifest")

@@ -1,0 +1,11 @@
+{
+  "id": "kimi-plan",
+  "name": "Kimi Coding Plan 用量",
+  "version": "1.0.1",
+  "author": "neon",
+  "desc": "Kimi 会员 Coding Plan 用量监控：5 小时滚动窗口与周配额百分比、重置时间（需 Kimi Code 控制台的 sk-kimi- Key，与开放平台 sk- 不通用）",
+  "entry": "mod.py",
+  "config_schema": [
+    { "field": "api_key", "type": "password", "label": "API Key（Kimi Code 控制台创建，sk-kimi- 开头）", "default": "" }
+  ]
+}
