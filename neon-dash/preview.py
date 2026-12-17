@@ -3,7 +3,7 @@
 """neon-dash 模组开发预览器 —— 在本地实时模拟显示器渲染效果（无需真机）。
 
 与 fb_render.py 共用同一套 Renderer/画布/主题代码，用于快速调试模组输出；
-注意预览按单页 page_ext 绘制，真机按 windows/layout 拼半卡且由 Chrome 页面排版，
+注意预览按单页 page_ext 绘制，真机按 windows/layout 拼半卡且由 HTML 页面排版，
 预览画面不能替代实体屏截图验收。
 
 用法：

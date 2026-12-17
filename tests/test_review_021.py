@@ -521,10 +521,10 @@ class ProcessIdentityAndMainTests(unittest.TestCase):
                 "import fb_render, dash_proc\n"
                 "var = %r\n"
                 "br = subprocess.Popen([sys.executable, %r], start_new_session=True)\n"
-                "dash_proc.write_group_meta(var, 'chrome', br.pid)\n"
+                "dash_proc.write_group_meta(var, 'obscura', br.pid)\n"
                 "class D:\n"
                 "    def close(self):\n"
-                "        dash_proc.cleanup_group(var, 'chrome')\n"
+                "        dash_proc.cleanup_group(var, 'obscura')\n"
                 "        open(%r, 'w').write('closed')\n"
                 "fb_render._register_driver(D())\n"
                 "fb_render._install_stop_handlers()\n"
@@ -636,35 +636,75 @@ class RendererAndToolingTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_wait_for_chrome_probes_local_first_and_stall_fallback(self):
-        with mock.patch.object(fb_render, "chrome_supported_arch", return_value=False):
-            got, err = fb_render._wait_for_chrome(
-                self.tmp, find_fn=lambda: "/bin/true", ensure_fn=None,
-                stall_secs=0.01, sleep_secs=0.01)
-            self.assertEqual(got, "/bin/true")
-            self.assertEqual(err, "")
-            t0 = time.time()
-            got, err = fb_render._wait_for_chrome(
-                self.tmp, find_fn=lambda: None, ensure_fn=None,
-                stall_secs=0.01, sleep_secs=0.01)
-            self.assertIsNone(got)
-            self.assertIn("架构", err)
-            self.assertLess(time.time() - t0, 1.0)
-        # 下载状态长期停在 37%：停滞超时后触发兜底下载
-        with open(os.path.join(self.tmp, "boot_state.json"), "w") as f:
-            json.dump({"stage": "download", "pct": 37}, f)
-        state = {"ensure": 0}
+    def test_ensure_obscura_extracts_verified_archive_and_rejects_bad_meta(self):
+        import tarfile
+        app_dir = os.path.join(self.tmp, "app")
+        obdir = os.path.join(app_dir, "obscura")
+        os.makedirs(obdir)
+        archive = os.path.join(obdir, "obscura-x86_64-linux.tar.gz")
+        with tarfile.open(archive, "w:gz") as tf:
+            for name in ("obscura", "obscura-worker"):
+                data = ("#!/bin/sh\necho %s\n" % name).encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = 0o755
+                tf.addfile(info, io.BytesIO(data))
+            junk = b"x"
+            info = tarfile.TarInfo("../escape")
+            info.size = 1
+            tf.addfile(info, io.BytesIO(junk))
+        sha = fb_render._file_sha256(archive)
+        with open(os.path.join(obdir, "build.json"), "w") as f:
+            json.dump({"version": "0.2.9", "arch": "x86_64",
+                       "archive": "obscura-x86_64-linux.tar.gz", "sha256": sha}, f)
+        var = os.path.join(self.tmp, "var")
+        prog = []
+        with mock.patch.object(fb_render, "app_root_dir", return_value=app_dir), \
+                mock.patch.object(fb_render, "host_arch", return_value="x86_64"):
+            binp = fb_render.ensure_obscura(
+                var, progress=lambda st, p: prog.append((st, p)))
+            self.assertTrue(os.path.isfile(binp))
+            self.assertTrue(os.access(binp, os.X_OK))
+            self.assertTrue(os.path.isfile(os.path.join(var, "obscura", "obscura-worker")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "escape")))
+            self.assertIn("browser-ready", [p[0] for p in prog])
+            # 快路径：已验证目录再次调用无需重新解包
+            prog.clear()
+            fb_render.ensure_obscura(var, progress=lambda st, p: prog.append((st, p)))
+            self.assertEqual(prog, [("browser-ready", 100)])
+            # 架构不匹配明确报错
+            with mock.patch.object(fb_render, "host_arch", return_value="aarch64"):
+                with self.assertRaises(RuntimeError) as cm:
+                    fb_render.ensure_obscura(var)
+                self.assertIn("架构", str(cm.exception))
+            # 摘要不匹配拒绝解包
+            with open(archive, "ab") as f:
+                f.write(b"tampered")
+            os.unlink(os.path.join(var, "obscura", ".ready.json"))
+            with self.assertRaises(RuntimeError) as cm:
+                fb_render.ensure_obscura(var)
+            self.assertIn("摘要", str(cm.exception))
 
-        def ensure_fn(var, progress=None):
-            state["ensure"] += 1
-            return "/bin/true"
+    def test_font_dirs_includes_bundled_and_system_fonts(self):
+        app_dir = os.path.join(self.tmp, "app")
+        fonts = os.path.join(app_dir, "fonts")
+        os.makedirs(fonts)
+        with mock.patch.object(fb_render, "app_root_dir", return_value=app_dir):
+            dirs = fb_render.font_dirs(None)
+        self.assertIn(os.path.abspath(fonts), dirs)
 
-        with mock.patch.object(fb_render, "chrome_supported_arch", return_value=True):
-            got, err = fb_render._wait_for_chrome(
-                self.tmp, find_fn=lambda: None, ensure_fn=ensure_fn,
-                stall_secs=0.05, sleep_secs=0.01)
-        self.assertEqual(got, "/bin/true")
-        self.assertEqual(state["ensure"], 1)
+    def test_obscura_driver_waiting_bad_ready_file_fails(self):
+        # 假二进制直接退出：不等满 20 秒，立刻报错并回收进程
+        fake = os.path.join(self.tmp, "obscura")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\nexit 3\n")
+        os.chmod(fake, 0o755)
+        t0 = time.time()
+        with self.assertRaises(RuntimeError):
+            fb_render.ObscuraDriver(fake, "http://127.0.0.1/fb", 800, 600,
+                                    os.path.join(self.tmp, "o.log"),
+                                    var_dir=self.tmp)
+        self.assertLess(time.time() - t0, 5.0)
 
     def test_old_signed_package_with_pycache_installs_and_preinstall_is_idempotent(self):
         sec, pub = neon_crypto.keypair()

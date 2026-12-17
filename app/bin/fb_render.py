@@ -1149,7 +1149,7 @@ def fetch_json(url, timeout=6):
 class Fetcher(threading.Thread):
     """后台配置拉取：渲染主循环只需公开配置中的 fb_rotate / screen_inches。
 
-    不再轮询 /api/status 与 /api/modules —— 页面在 Chrome 内自行按配置刷新，
+    不再轮询 /api/status 与 /api/modules —— 页面在 Obscura 内自行按配置刷新，
     Python 侧重复拉全量状态会白白提高系统采集与扩展模组子进程频率。
     """
 
@@ -1277,115 +1277,158 @@ def png_to_bgra(png, rotate=0):
     return rotate_bgra(raw, w, h, rotate)
 
 
-CHROME_CFT_VERSION = "131.0.6778.85"
-CHROME_URL = ("https://registry.npmmirror.com/-/binary/chrome-for-testing/"
-              + CHROME_CFT_VERSION + "/linux64/chrome-headless-shell-linux64.zip")
-
-_CHROME_PROBE_CACHE = {}
+OBSCURA_VERSION = "0.2.9"
+_ARCH_MAP = {"x86_64": "x86_64", "amd64": "x86_64", "x64": "x86_64",
+             "aarch64": "aarch64", "arm64": "aarch64"}
 
 
-def chrome_supported_arch():
-    """自动下载的 chrome-headless-shell 仅提供 linux64/win64 包。"""
+def host_arch():
+    """归一化当前 CPU 架构：x86_64 / aarch64；其他返回原值。"""
     import platform
     m = (platform.machine() or "").lower()
-    return m in ("x86_64", "amd64", "x64")
+    return _ARCH_MAP.get(m, m or "unknown")
 
 
-def probe_chrome(path):
-    """确认 Chrome 二进制不仅可执行，而且能在本机实际启动（架构/动态库匹配）。"""
-    if not path or not os.path.isfile(path) or not os.access(path, os.X_OK):
-        return False
-    try:
-        st = os.stat(path)
-        key = (path, st.st_size, st.st_mtime_ns)
-    except OSError:
-        key = (path, 0, 0)
-    if key in _CHROME_PROBE_CACHE:
-        return _CHROME_PROBE_CACHE[key]
-    ok = False
-    try:
-        import subprocess
-        proc = subprocess.run([path, "--version"], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=5)
-        ok = proc.returncode == 0 and bool(proc.stdout.strip())
-    except Exception:
-        ok = False
-    _CHROME_PROBE_CACHE[key] = ok
-    return ok
+def app_root_dir():
+    """app/ 目录（TRIM_APPDEST 安装后为应用根目录）。"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def find_chrome(probe=True):
-    cands = [os.environ.get("FB_CHROME")]
-    var_dir = os.environ.get("TRIM_PKGVAR", "")
+def bundled_obscura_meta():
+    path = os.path.join(app_root_dir(), "obscura", "build.json")
+    with open(path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    if not isinstance(meta, dict):
+        raise RuntimeError("渲染内核元数据无效：%s" % path)
+    return meta
+
+
+def font_dirs(var_dir=None):
+    """传给 obscura serve 的字体目录（含随包 CJK 字体与系统字体兜底）。"""
+    cands = []
     if var_dir:
-        cands.append(os.path.join(var_dir, "chrome",
-                     "chrome-headless-shell-linux64", "chrome-headless-shell"))
-    here = os.path.dirname(os.path.abspath(__file__))
-    cands.append(os.path.normpath(os.path.join(
-        here, "..", "chrome", "chrome-headless-shell")))
-    import shutil
-    cands += [shutil.which(n) for n in ("chrome-headless-shell", "chromium",
-              "chromium-browser", "google-chrome")]
-    for c in cands:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            if not probe or probe_chrome(c):
-                return c
-    return None
+        cands.append(os.path.join(var_dir, "obscura", "fonts"))
+    bundled = os.path.join(app_root_dir(), "fonts")
+    if os.path.isdir(bundled):
+        cands.append(bundled)
+    env_dir = os.environ.get("FB_FONT_DIR", "")
+    if env_dir:
+        cands.extend([p for p in env_dir.split(os.pathsep) if p])
+    cands += ["/usr/share/fonts", "/usr/local/share/fonts",
+              os.path.expanduser("~/.local/share/fonts"),
+              os.path.expanduser("~/.fonts")]
+    out, seen = [], set()
+    for d in cands:
+        d = os.path.abspath(d)
+        if d not in seen and os.path.isdir(d):
+            seen.add(d)
+            out.append(d)
+    return out
 
 
-def ensure_chrome(var_dir, progress=None):
-    """Linux 无浏览器时从 npmmirror（国内可达）下载 chrome-headless-shell。
-
-    progress: 可选回调 (stage, pct)，stage ∈ download/extract/done；
-    供启动画面与设置页展示下载进度。
-    """
-    import zipfile
-    dest_dir = os.path.join(var_dir or "/tmp", "chrome")
-    binp = os.path.join(dest_dir, "chrome-headless-shell-linux64",
-                        "chrome-headless-shell")
-    if os.path.isfile(binp) and os.access(binp, os.X_OK) and probe_chrome(binp):
-        if progress:
-            progress("chrome-ready", 100)
-        return binp
-    if not chrome_supported_arch():
-        import platform
-        raise RuntimeError("当前 CPU 架构 %s 暂无匹配的 chrome-headless-shell 预编译包"
-                           % (platform.machine() or "unknown"))
-    print("[fb] 未找到 Chrome，下载 chrome-headless-shell（约 120MB，npmmirror）…",
-          flush=True)
-    os.makedirs(dest_dir, exist_ok=True)
-    zip_path = os.path.join(dest_dir, "chs.zip")
-    req = urllib.request.Request(CHROME_URL, headers={"User-Agent": "fnos-dashboard/1.0"})
-    if progress:
-        progress("download", 0)
-    with urllib.request.urlopen(req, timeout=60) as resp, open(zip_path, "wb") as f:
-        total = int(resp.headers.get("Content-Length") or 0)
-        got = 0
+def _file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
         while True:
-            chunk = resp.read(1024 * 256)
+            chunk = f.read(1024 * 1024)
             if not chunk:
                 break
-            f.write(chunk)
-            got += len(chunk)
-            if progress and total:
-                progress("download", min(99, int(got * 100 / total)))
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_obscura(var_dir, progress=None):
+    """校验并解包 FPK 内置的 Obscura 渲染内核到 var/obscura/，返回可执行路径。
+
+    归档位于 app/obscura/<arch>.tar.gz，build.json 记录架构/版本/SHA256；
+    不联网、只解包 obscura 与 obscura-worker 两个文件，校验摘要后原子替换。
+    """
+    import shutil
+    import tarfile
+
+    var_dir = var_dir or "/tmp"
+    meta = bundled_obscura_meta()
+    arch = host_arch()
+    if meta.get("arch") != arch:
+        raise RuntimeError("安装包内置渲染内核架构 %s 与当前设备 %s 不匹配，"
+                           "请安装对应架构的安装包"
+                           % (meta.get("arch") or "?", arch))
+    dest_dir = os.path.join(var_dir, "obscura")
+    binp = os.path.join(dest_dir, "obscura")
+    worker = os.path.join(dest_dir, "obscura-worker")
+    marker = os.path.join(dest_dir, ".ready.json")
+    sha = str(meta.get("sha256") or "")
+    try:
+        with open(marker, "r", encoding="utf-8") as f:
+            done = json.load(f)
+        if (done.get("sha256") == sha and os.path.isfile(binp)
+                and os.access(binp, os.X_OK) and os.path.isfile(worker)):
+            if progress:
+                progress("browser-ready", 100)
+            return binp
+    except (OSError, ValueError):
+        pass
+
+    archive = os.path.join(app_root_dir(), "obscura", str(meta.get("archive") or ""))
+    if not os.path.isfile(archive):
+        raise RuntimeError("安装包缺少渲染内核归档：%s" % archive)
     if progress:
         progress("extract", 0)
-    with zipfile.ZipFile(zip_path) as z:
-        z.extractall(dest_dir)
-    os.remove(zip_path)
-    os.chmod(binp, 0o755)
+    actual = _file_sha256(archive)
+    if not sha or actual != sha:
+        raise RuntimeError("渲染内核归档摘要不匹配（期望 %s，实际 %s）"
+                           % (sha[:16], actual[:16]))
+
+    tmp_dir = "%s.tmp.%d" % (dest_dir, os.getpid())
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    os.makedirs(tmp_dir, exist_ok=False)
+    try:
+        found = set()
+        with tarfile.open(archive, "r:gz") as tf:
+            for m in tf.getmembers():
+                name = m.name.lstrip("./")
+                if name not in ("obscura", "obscura-worker") or not m.isfile():
+                    continue
+                target = os.path.join(tmp_dir, name)
+                with open(target, "wb") as out_f:
+                    src = tf.extractfile(m)
+                    if src is None:
+                        continue
+                    shutil.copyfileobj(src, out_f, 1024 * 1024)
+                os.chmod(target, 0o755)
+                found.add(name)
+        if found != {"obscura", "obscura-worker"}:
+            raise RuntimeError("渲染内核归档不完整（缺少可执行文件）")
+        with open(os.path.join(tmp_dir, ".ready.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": meta.get("version") or OBSCURA_VERSION,
+                       "arch": arch, "sha256": sha}, f)
+        old_dir = dest_dir + ".old.%d" % os.getpid()
+        shutil.rmtree(old_dir, ignore_errors=True)
+        if os.path.isdir(dest_dir):
+            os.replace(dest_dir, old_dir)
+        try:
+            os.replace(tmp_dir, dest_dir)
+        except OSError:
+            if os.path.isdir(old_dir) and not os.path.isdir(dest_dir):
+                os.replace(old_dir, dest_dir)
+            raise
+        shutil.rmtree(old_dir, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
     if progress:
-        progress("chrome-ready", 100)
-    print("[fb] chrome-headless-shell 就绪：%s" % binp, flush=True)
+        progress("browser-ready", 100)
+    print("[fb] 渲染内核就绪：%s (v%s, %s)" % (binp, meta.get("version"), arch),
+          flush=True)
     return binp
 
 
-class ChromeDriver:
-    """chrome-headless-shell 驱动：DevTools WebSocket（--remote-debugging-port=0，
-    从 stderr 日志里读实际端口；全平台同一路径，本地与真机行为一致）。"""
+class ObscuraDriver:
+    """Obscura（Rust+V8）内置无头浏览器驱动：启动 `obscura serve`（CDP），
+    通过浏览器级 WebSocket 建 target 会话，兼容现有 CDP 截图流程。"""
 
-    def __init__(self, chrome_bin, url, w, h, log_path):
+    def __init__(self, obscura_bin, url, w, h, log_path, var_dir=None):
         import subprocess
         self.transport = "ws"
         self._ws_sock = None
@@ -1396,11 +1439,17 @@ class ChromeDriver:
         self.session = None
         self.ws = None
         self._pending_events = []
-        self._var_dir = os.environ.get("TRIM_PKGVAR", "")
-        argv = [chrome_bin, "--headless", "--remote-debugging-port=0",
-                "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-                "--hide-scrollbars", "--window-size=%d,%d" % (w, h),
-                "about:blank"]
+        self._var_dir = var_dir or os.environ.get("TRIM_PKGVAR", "")
+        self._ready_file = os.path.join(self._var_dir or "/tmp", "obscura.ready.json")
+        try:
+            os.unlink(self._ready_file)
+        except OSError:
+            pass
+        argv = [obscura_bin, "serve", "--port", "0", "--host", "127.0.0.1",
+                "--ready-file", self._ready_file, "--allow-private-network",
+                "--quiet"]
+        for d in font_dirs(self._var_dir):
+            argv += ["--font-dir", d]
         try:
             self._errf = open(log_path, "wb")
             self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
@@ -1408,62 +1457,48 @@ class ChromeDriver:
                                       start_new_session=True)
             try:
                 import dash_proc
-                dash_proc.write_group_meta(self._var_dir, "chrome", self.p.pid)
+                dash_proc.write_group_meta(self._var_dir, "obscura", self.p.pid)
             except Exception:
                 pass
-            if self.transport == "ws":
-                self._ws_connect(log_path)
-                self.session = None          # page 级 socket 无需 sessionId
-                self.cmd("Page.enable")
-                self.resize(w, h)
-                self.navigate(url)
-            else:
-                r = self.wait_response(self.cmd("Target.createTarget",
-                                                {"url": "about:blank"}), 15)
-                tid = r["result"]["targetId"]
-                self.cmd("Target.attachToTarget", {"targetId": tid, "flatten": False})
-                ev = self.wait_event("Target.attachedToTarget", 15)
-                self.session = ev["params"]["sessionId"]
-                self.cmd("Page.enable", session=self.session)
-                self.resize(w, h)
-                self.navigate(url)
+            self._ws_connect()
+            r = self.wait_response(self.cmd("Target.createTarget",
+                                            {"url": "about:blank"}), 20)
+            tid = (r.get("result") or {}).get("targetId")
+            if not tid:
+                raise RuntimeError("Obscura 创建页面 target 失败：%r" % (r,))
+            r = self.wait_response(self.cmd("Target.attachToTarget",
+                                            {"targetId": tid, "flatten": True}), 20)
+            self.session = (r.get("result") or {}).get("sessionId")
+            if not self.session:
+                raise RuntimeError("Obscura 附加页面会话失败：%r" % (r,))
+            self.cmd("Page.enable", session=self.session)
+            self.resize(w, h)
+            self.navigate(url)
         except BaseException:
             self.close()
             raise
 
-    def _ws_connect(self, log_path):
-        deadline = time.time() + 10
-        ws_url = None
-        while time.time() < deadline and ws_url is None:
+    def _ws_connect(self):
+        deadline = time.time() + 20
+        info = None
+        while time.time() < deadline:
             if self.p is not None and self.p.poll() is not None:
-                raise RuntimeError("chrome 进程提前退出（exit %s）" % self.p.returncode)
+                raise RuntimeError("Obscura 进程提前退出（exit %s）" % self.p.returncode)
             try:
-                with open(log_path, "rb") as f:
-                    data = f.read().decode("utf-8", "replace")
-                for line in data.splitlines():
-                    if "DevTools listening on ws://" in line:
-                        ws_url = line.split("DevTools listening on ws://", 1)[1].strip()
-            except OSError:
+                with open(self._ready_file, "r", encoding="utf-8") as f:
+                    info = json.load(f)
+                if isinstance(info, dict) and info.get("port"):
+                    break
+            except (OSError, ValueError):
                 pass
-            if ws_url is None:
-                time.sleep(0.2)
-        if not ws_url:
-            raise RuntimeError("未在日志中找到 DevTools ws 地址")
-        origin = ws_url.split("/devtools", 1)[0]
-        http_origin = ("http://" + origin) if not origin.startswith("http") else origin
-        # 旧版 chrome-headless-shell 的 /json/new 需 GET
-        try:
-            req = urllib.request.Request(http_origin + "/json/new?about:blank",
-                                         method="PUT")
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                tgt = json.loads(resp.read().decode())
-        except Exception:
-            with urllib.request.urlopen(
-                    http_origin + "/json/new?about:blank", timeout=5) as resp:
-                tgt = json.loads(resp.read().decode())
-        self._page_ws = tgt["webSocketDebuggerUrl"]
-        self._ws_open(self._page_ws)
-        print("[fb] ws 传输连接：%s" % self._page_ws[:60], flush=True)
+            info = None
+            time.sleep(0.1)
+        if not info:
+            raise RuntimeError("未等到 Obscura 就绪（%s）" % self._ready_file)
+        url = "ws://%s:%s%s" % (info.get("host") or "127.0.0.1", info["port"],
+                                info.get("websocket_path") or "/devtools/browser")
+        self._ws_open(url)
+        print("[fb] Obscura CDP 连接：%s" % url, flush=True)
 
     def _ws_open(self, url):
         import socket
@@ -1601,7 +1636,7 @@ class ChromeDriver:
         while b"\x00" not in self.buf:
             chunk = os.read(self.b_r, 65536)
             if not chunk:
-                raise RuntimeError("chrome pipe closed")
+                raise RuntimeError("browser pipe closed")
             self.buf += chunk
         line, self.buf = self.buf.split(b"\x00", 1)
         return json.loads(line.decode("utf-8", "replace"))
@@ -1744,12 +1779,16 @@ class ChromeDriver:
         if self._var_dir:
             try:
                 import dash_proc
-                dash_proc.clear_group_meta(self._var_dir, "chrome")
+                dash_proc.clear_group_meta(self._var_dir, "obscura")
             except Exception:
                 pass
+        try:
+            os.unlink(self._ready_file)
+        except OSError:
+            pass
 
 
-def chrome_loop(fb, driver, fetcher, W, H, var_dir=None):
+def render_loop(fb, driver, fetcher, W, H, var_dir=None):
     rotate = 0
     canvas_w, canvas_h = W, H
     last = None
@@ -1767,7 +1806,7 @@ def chrome_loop(fb, driver, fetcher, W, H, var_dir=None):
             time.sleep(0.3)
             last = None
         if driver.p.poll() is not None:
-            raise RuntimeError("chrome 进程退出")
+            raise RuntimeError("Obscura 进程退出")
         png = driver.screenshot()
         frame = png_to_bgra(png, rotate=rotate)
         if frame != last:
@@ -1854,58 +1893,6 @@ def _install_stop_handlers():
         pass
 
 
-def _wait_for_chrome(var_dir, find_fn=None, ensure_fn=None, stall_secs=15.0,
-                     sleep_secs=2.0):
-    """等待渲染内核就绪；下载进度停滞超过 stall_secs 时兜底自行下载。
-
-    返回 (chrome_bin or None, error_msg or "")。
-    """
-    import platform
-    find_fn = find_fn or find_chrome
-    ensure_fn = ensure_fn or ensure_chrome
-    last_sig = None
-    last_change = time.monotonic()
-    while True:
-        chrome_bin = find_fn()
-        if chrome_bin:
-            return chrome_bin, ""
-        st = {}
-        try:
-            with open(os.path.join(var_dir, "boot_state.json"), "r",
-                      encoding="utf-8") as fh:
-                st = json.load(fh)
-        except (OSError, ValueError):
-            pass
-        sig = (st.get("stage"), st.get("pct"), st.get("error"))
-        now = time.monotonic()
-        if sig != last_sig:
-            last_sig = sig
-            last_change = now
-        elif now - last_change >= stall_secs:
-            # 状态长期不推进（如下载停在 37% 且主线程未在写进度）→ 自行下载
-            print("[fb] 渲染内核状态停滞（%r），自行下载…" % (st.get("stage"),),
-                  flush=True)
-            try:
-                got = ensure_fn(var_dir, progress=lambda s_, p:
-                                write_boot_state(var_dir, s_, p))
-            except Exception as e:
-                msg = "渲染内核下载失败：%s" % e
-                write_boot_state_file(var_dir, {
-                    "stage": "unsupported" if "架构" in str(e) else "error",
-                    "pct": 0, "error": str(e)[:100],
-                    "pid": os.getpid(), "ts": time.time(),
-                })
-                print("[fb] %s" % msg, flush=True)
-                return None, msg
-            if got:
-                return got, ""
-            last_change = time.monotonic()
-        if not chrome_supported_arch():
-            return None, ("当前 CPU 架构 %s 暂无匹配的 chrome-headless-shell 预编译包"
-                          % (platform.machine() or "unknown"))
-        time.sleep(sleep_secs)
-
-
 def main():
     ap = argparse.ArgumentParser(description="fnOS 状态监视 显示器渲染器")
     ap.add_argument("--fb", default="/dev/fb0")
@@ -1934,22 +1921,26 @@ def main():
         "stage": "starting", "pct": 0, "error": "",
         "pid": renderer_pid, "ts": time.time(),
     })
-    # 启动前清理上次异常退出遗留的浏览器进程组
+    # 启动前清理上次异常退出遗留的渲染内核进程组
     try:
         import dash_proc
-        dash_proc.cleanup_group(var_dir, "chrome")
+        dash_proc.cleanup_group(var_dir, "obscura")
     except Exception:
         pass
 
-    # 先探测本机已安装的浏览器（不限制 CPU 架构）；只有自动下载才受架构限制。
-    chrome_bin, wait_err = _wait_for_chrome(var_dir)
-    if not chrome_bin:
+    # 内置渲染内核：校验摘要并解包 FPK 里的 Obscura 归档（无网络下载）
+    try:
+        with dash_proc.instance_lock(var_dir, "obscura-ensure"):
+            obscura_bin = ensure_obscura(
+                var_dir, progress=lambda st, p: write_boot_state(var_dir, st, p))
+    except Exception as e:
+        msg = "渲染内核初始化失败：%s" % e
         write_boot_state_file(var_dir, {
-            "stage": "unsupported" if "架构" in wait_err else "error",
-            "pct": 0, "error": wait_err[:100],
+            "stage": "unsupported" if "架构" in str(e) else "error",
+            "pct": 0, "error": str(e)[:100],
             "pid": renderer_pid, "ts": time.time(),
         })
-        print("[fb] %s" % wait_err, flush=True)
+        print("[fb] %s" % msg, flush=True)
         return
 
     # 渲染页携带只读能力令牌（相册读取用，不授予管理能力）
@@ -1963,25 +1954,26 @@ def main():
     if token:
         page_url += "?fb_token=%s" % token
 
-    # HTML 渲染管线（失败自动重试：chrome 崩溃/启动失败 5 秒后再拉）
-    log_path = os.path.join(var_dir, "chrome.log")
+    # HTML 渲染管线（失败自动重试：内核崩溃/启动失败 5 秒后再拉）
+    log_path = os.path.join(var_dir, "obscura.log")
     driver = None
     try:
         while True:
             try:
-                driver = ChromeDriver(chrome_bin, page_url, W, H, log_path)
+                driver = ObscuraDriver(obscura_bin, page_url, W, H, log_path,
+                                       var_dir=var_dir)
                 _register_driver(driver)
                 driver.wait_ready(30)
                 write_boot_state_file(var_dir, {
                     "stage": "ready", "pct": 100, "error": "",
                     "pid": renderer_pid, "ts": time.time(),
                 })
-                print("[fb] HTML 渲染管线就绪：%s" % chrome_bin, flush=True)
-                chrome_loop(fb, driver, fetcher, W, H, var_dir=var_dir)
+                print("[fb] HTML 渲染管线就绪：%s" % obscura_bin, flush=True)
+                render_loop(fb, driver, fetcher, W, H, var_dir=var_dir)
             except _StopRequested:
                 raise
             except Exception as e:
-                print("[fb] chrome 管线异常：%r" % e, flush=True)
+                print("[fb] Obscura 管线异常：%r" % e, flush=True)
                 try:
                     if driver:
                         driver.close()
@@ -1993,15 +1985,15 @@ def main():
                     "stage": "error", "pct": 0, "error": str(e)[:100],
                     "pid": renderer_pid, "ts": time.time(),
                 })
-                # 附带 chrome 自身 stderr 尾部（缺库/崩溃原因都在里面）
+                # 附带内核自身 stderr 尾部（崩溃原因在里面）
                 try:
                     with open(log_path, "rb") as fh:
                         tail = fh.read()[-600:].decode("utf-8", "replace")
-                    print("[fb] chrome.log 尾部：%s"
+                    print("[fb] obscura.log 尾部：%s"
                           % tail.replace("\n", " | ")[-600:], flush=True)
                 except OSError:
                     pass
-                print("[fb] 5 秒后重试 chrome 渲染…", flush=True)
+                print("[fb] 5 秒后重试 Obscura 渲染…", flush=True)
                 time.sleep(5)
     except _StopRequested:
         print("[fb] 收到停止信号，回收渲染子进程…", flush=True)

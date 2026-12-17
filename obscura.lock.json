@@ -1,0 +1,16 @@
+{
+  "version": "0.2.9",
+  "project": "h4ckf0r0day/obscura",
+  "license": "Apache-2.0",
+  "base_url": "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.9/",
+  "arch": {
+    "x86_64": {
+      "asset": "obscura-x86_64-linux.tar.gz",
+      "sha256": "c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25"
+    },
+    "aarch64": {
+      "asset": "obscura-aarch64-linux.tar.gz",
+      "sha256": "ef709abd0ebe8f1c777c8bf6b143420a9469a4982e3426f3eb626adcf029a527"
+    }
+  }
+}

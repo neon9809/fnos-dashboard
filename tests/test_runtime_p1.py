@@ -150,7 +150,7 @@ class _FakeWS:
 
 
 def _bare_driver(sock):
-    d = fb_render.ChromeDriver.__new__(fb_render.ChromeDriver)
+    d = fb_render.ObscuraDriver.__new__(fb_render.ObscuraDriver)
     d.transport = "ws"
     d._ws_sock = sock
     d._errf = None
@@ -323,17 +323,17 @@ class ProcessOwnershipTests(unittest.TestCase):
                 dash_proc.terminate_pids(
                     dash_proc.owned_pids(var, "fb", script), timeout=2.0)
 
-    def test_driver_init_failure_reaps_chrome_process(self):
+    def test_driver_init_failure_reaps_browser_process(self):
         spawn = subprocess.Popen([sys.executable, "-c",
                                   "import time; time.sleep(30)"],
                                  start_new_session=True)
-        log_path = os.path.join(self.tmp, "chrome.log")
+        log_path = os.path.join(self.tmp, "obscura.log")
         with mock.patch("subprocess.Popen", return_value=spawn), \
-                mock.patch.object(fb_render.ChromeDriver, "_ws_connect",
+                mock.patch.object(fb_render.ObscuraDriver, "_ws_connect",
                                   side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
-                fb_render.ChromeDriver("/bin/false", "http://127.0.0.1/fb",
-                                       100, 100, log_path)
+                fb_render.ObscuraDriver("/bin/false", "http://127.0.0.1/fb",
+                                        100, 100, log_path, var_dir=self.tmp)
         spawn.wait(timeout=5)
         self.assertIsNotNone(spawn.returncode)
 

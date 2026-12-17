@@ -280,8 +280,8 @@ function esc(s) {
   });
 }
 
-function renderChromeBoot() {
-  var el = document.getElementById("chrome-boot");
+function renderKernelBoot() {
+  var el = document.getElementById("kernel-boot");
   api("GET", "api/fb/boot").then(function (d) {
     var line, bar = "";
     var st = d.state || (d.boot && d.boot.state) || "";
@@ -293,34 +293,28 @@ function renderChromeBoot() {
         + (d.frame_age != null ? "（最近出帧 " + Number(d.frame_age).toFixed(0) + "s 前）" : "");
     } else if (st === "page-ready") {
       line = "页面已加载，等待首帧写入…";
-    } else if (st === "chrome-ready") {
-      line = "渲染内核就绪 ✓";
+    } else if (st === "browser-ready") {
+      line = "渲染内核已就绪（内置 Obscura，无需下载）";
     } else if (st === "idle") {
-      line = "显示器未启用（不下载渲染内核）";
+      line = "显示器未启用（不计入渲染内核）";
     } else if (st === "unsupported") {
-      line = "不可用：" + (d.boot && d.boot.error ? esc(d.boot.error) : "无可用渲染内核")
-        + "（安装本机浏览器或更换受支持架构）";
-    } else if (st === "chromeless") {
-      line = "未找到可用的渲染内核";
-    } else if (st === "download") {
-      line = "正在下载渲染内核 " + (d.boot.pct || 0) + "%（约 120MB，仅首次）";
-      bar = '<div style="height:8px;border-radius:4px;background:var(--brd);margin-top:6px;overflow:hidden">'
-        + '<div style="width:' + (d.boot.pct || 0) + '%;height:100%;background:var(--accent)"></div></div>';
+      line = "不可用：" + (d.boot && d.boot.error ? esc(d.boot.error) : "内置渲染内核不可用")
+        + "（请安装与设备架构匹配的安装包）";
     } else if (st === "extract") {
-      line = "正在解压渲染内核…";
+      line = "正在解包内置渲染内核（首次约 220MB）…";
     } else if (st === "probe") {
-      line = "正在检查渲染内核…";
+      line = "正在校验内置渲染内核…";
     } else if (st === "starting" || st === "stopped") {
       line = d.renderer ? "渲染管线启动中…" : "渲染进程未运行";
     } else if (d.renderer) {
       line = "渲染进程运行中";
     } else {
-      line = "正在准备渲染内核…（约 120MB，仅首次启动时下载）";
+      line = "正在准备渲染内核…";
     }
     el.innerHTML = line + bar;
-    if (!(st === "ready" || st === "chrome-ready" || st === "idle" ||
+    if (!(st === "ready" || st === "browser-ready" || st === "idle" ||
           st === "error" || st === "unsupported"))
-      setTimeout(renderChromeBoot, 1500);
+      setTimeout(renderKernelBoot, 1500);
   }).catch(function () { el.innerHTML = "状态读取失败。"; });
 }
 
@@ -760,7 +754,7 @@ function boot() {
     bindBuiltinMods();
     document.getElementById("set-album-mode").value = state.album_mode || "filler";
     renderPhoto();
-    renderChromeBoot();
+    renderKernelBoot();
     renderExtModules();
     renderKeys();
   }).catch(function (e) {

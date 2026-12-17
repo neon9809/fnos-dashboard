@@ -170,7 +170,7 @@ import os, subprocess, sys
 import dash_proc
 var_dir, fb_bin, port = sys.argv[1], sys.argv[2], sys.argv[3]
 with dash_proc.instance_lock(var_dir, "fb"):
-    dash_proc.cleanup_group(var_dir, "chrome")
+    dash_proc.cleanup_group(var_dir, "obscura")
     if dash_proc.owned_pids(var_dir, "fb", fb_bin):
         raise SystemExit(0)
     log = open(os.path.join(var_dir, "fb.log"), "ab")
@@ -203,7 +203,7 @@ with dash_proc.instance_lock(var_dir, name):
         dash_proc.terminate_pids(pids, timeout=5.0)
     dash_proc.clear_proc_meta(var_dir, name)
     if name == "fb":
-        dash_proc.cleanup_group(var_dir, "chrome")
+        dash_proc.cleanup_group(var_dir, "obscura")
 PY
     return 0
 }

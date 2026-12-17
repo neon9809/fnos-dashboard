@@ -616,23 +616,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "fb": self._fb_info()})
             return
         if path == "/api/fb/boot":
-            # 分阶段记录：内核可启动 / 页面有数据 / 首帧写入 / 最近成功出帧。
+            # 分阶段记录：内核解包 / 页面有数据 / 首帧写入 / 最近成功出帧。
             # ready 必须绑定本次受管渲染进程且出帧时间新鲜，历史 ready 不算数。
             var_dir = self.var_dir
-            chrome = None
-            cands = [os.path.join(var_dir, "chrome",
-                                  "chrome-headless-shell-linux64",
-                                  "chrome-headless-shell")]
-            import shutil as _shutil
-            cands += [_shutil.which(n) for n in
-                      ("chrome-headless-shell", "chromium", "google-chrome")]
-            env_chrome = os.environ.get("FB_CHROME")
-            if env_chrome:
-                cands.insert(0, env_chrome)
-            for c in cands:
-                if c and os.path.isfile(c) and os.access(c, os.X_OK):
-                    chrome = c
-                    break
+            kernel_path = os.path.join(var_dir, "obscura", "obscura")
+            kernel = os.path.isfile(kernel_path) and os.access(kernel_path, os.X_OK)
             pids = self._owned_fb_pids()
             renderer = bool(pids)
             boot = {}
@@ -648,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
             stage = boot.get("stage")
             if not renderer:
                 state = "stopped" if stage in ("ready", "first-frame", "streaming") \
-                    else (stage or ("chrome-ready" if chrome else "pending"))
+                    else (stage or ("browser-ready" if kernel else "pending"))
             elif stage in ("first-frame", "streaming") and age < 30:
                 state = "ready"          # 仅真正写出首帧/持续出帧才算就绪
             elif stage == "ready":
@@ -657,13 +645,13 @@ class Handler(BaseHTTPRequestHandler):
                 state = "error"
             elif stage == "unsupported":
                 state = "unsupported"
-            elif stage in ("download", "extract", "probe", "starting", "chrome-ready"):
+            elif stage in ("extract", "probe", "starting", "browser-ready"):
                 state = stage
             else:
                 state = "starting"
             self._send_json(200, {"ok": True, "state": state,
                                   "boot": dict(boot, state=state),
-                                  "chrome": bool(chrome),
+                                  "kernel": bool(kernel),
                                   "renderer": renderer,
                                   "frame_age": round(age, 1) if renderer and boot.get("ts") else None})
             return
