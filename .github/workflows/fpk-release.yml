@@ -149,7 +149,7 @@ jobs:
           set -e
           export PATH="/tmp:$PATH"
           VER="$(grep -E '^version=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')"
-          KEY_FILE=""; CRT_FILE=""
+          KEY_FILE=""; CRT_FILE=""; NDASH_KEY_FILE=""
           SIGN_FLAGS=""
           if [ -n "$FPK_SIGNING_KEY" ] && [ -n "$FPK_SIGNING_CERT" ]; then
             KEY_FILE="$(mktemp)"; CRT_FILE="$(mktemp)"
@@ -161,10 +161,16 @@ jobs:
             echo "::warning::未配置 secrets.FPK_SIGNING_KEY / FPK_SIGNING_CERT，产出未签名包（仅本地调试；可自行分别签名）"
             SIGN_FLAGS="--nosign"
           fi
+          if [ -n "$NDASH_KEY" ]; then
+            # ndash.py sign --key 需要密钥文件路径；把 Secret 内容落盘后传路径
+            NDASH_KEY_FILE="$(mktemp)"; chmod 600 "$NDASH_KEY_FILE"
+            printf '%s' "$NDASH_KEY" > "$NDASH_KEY_FILE"
+            export NDASH_KEY="$NDASH_KEY_FILE"
+          fi
           for a in x86 arm; do
             bash build.sh --arch "$a" $SIGN_FLAGS
           done
-          rm -f "$KEY_FILE" "$CRT_FILE"
+          rm -f "$KEY_FILE" "$CRT_FILE" "$NDASH_KEY_FILE"
           ls -lh dist/*.fpk
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
