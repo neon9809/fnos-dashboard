@@ -13,7 +13,7 @@
   html,body{width:100%;height:100%;overflow:hidden}
   body{background:var(--bg);color:var(--text);font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
        display:flex;flex-direction:column;padding:14px 18px 26px;gap:10px}
-  .hdr{display:flex;justify-content:space-between;align-items:baseline;
+  .hdr{display:flex;justify-content:space-between;align-items:center;
        border-bottom:2px solid var(--accent);padding-bottom:6px}
   .hdr .host{color:var(--dim);font-weight:600}
   .hdr .host b{color:var(--text);font-weight:700}
@@ -21,9 +21,10 @@
   .hdr .clock{font-variant-numeric:tabular-nums;font-weight:700;font-size:30px}
   .offline{color:var(--danger);font-weight:700;margin-left:14px;display:none}
   body.off .offline{display:inline}
-  .foot{position:absolute;left:0;right:0;bottom:6px;text-align:center;color:var(--dim);letter-spacing:5px}
+  .foot{position:absolute;left:0;right:0;bottom:6px;text-align:center;color:var(--dim)}
   .foot .on{color:var(--accent)}
-  .foot .left{position:absolute;right:18px;bottom:2px;letter-spacing:0}
+  .foot #dots{display:inline-flex;gap:8px;align-items:center}
+  .foot .left{position:absolute;right:18px;bottom:2px}
   .grid{flex:1;display:grid;gap:10px;min-height:0}
   .col{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
@@ -94,21 +95,51 @@
   .lrow:last-child{border-bottom:none}
   .album{flex:1;min-height:0;position:relative;overflow:hidden}
   .album img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-  .cal{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
-  .cal .big-day{display:flex;align-items:baseline;gap:10px;flex:0 0 auto}
-  .cal .big-day .d{font-size:2.6em;font-weight:800;color:var(--accent);line-height:1}
-  .cal table{border-collapse:collapse;flex:1;width:100%}
-  .cal td,.cal th{text-align:center;padding:2px 4px;color:var(--dim);font-size:.95em}
+  .cal{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0}
+  .cal .hero{display:flex;align-items:center;gap:14px;flex:0 0 30%;min-height:0;
+             flex-wrap:wrap;align-content:center}
+  .cal .hero .d{font-size:2.6em;font-weight:800;color:var(--text);line-height:1;
+                font-variant-numeric:tabular-nums;white-space:nowrap}
+  .cal .hero .wd{font-size:1.7em;font-weight:700;color:var(--accent);white-space:nowrap}
+  .cal .cal-grid{flex:1;min-height:0}
+  .cal table{border-collapse:collapse;table-layout:fixed;width:100%;height:100%}
+  .cal th{font-size:1.05em;color:var(--accent);font-weight:700;padding:4px 0 6px;text-align:center}
+  .cal td{text-align:center;color:var(--dim);font-size:.92em;
+          border:1px solid var(--line);font-variant-numeric:tabular-nums}
   .card .cal{min-height:0}
   .card .cal table{font-variant-numeric:tabular-nums}
-  .cal td.today{background:var(--accent);color:#fff;border-radius:8px;font-weight:700}
-  .wx{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
-  .wx .cur{display:flex;align-items:baseline;gap:10px;flex:0 0 auto}
-  .wx .cur .t{font-size:2.4em;font-weight:800;font-variant-numeric:tabular-nums;color:var(--accent);line-height:1}
-  .wx .fc{display:flex;flex-direction:column;justify-content:space-evenly;flex:1;min-width:0}
-  .wx .fc .f{display:flex;justify-content:space-between;gap:8px}
-  .wx .fc .f span{color:var(--dim);font-size:.95em}
-  .wx .fc .f b{color:var(--text)}
+  .cal td.today{background:var(--accent);color:#fff;font-weight:700}
+  .wx{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0}
+  .wx .hero{display:flex;align-items:center;gap:12px;flex:0 0 auto;flex-wrap:wrap}
+  .wx .tblock{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .wx .tblock .t{font-size:2.9em;font-weight:800;font-variant-numeric:tabular-nums;color:var(--text);line-height:1}
+  .wx .tblock .t i{font-style:normal;font-size:.4em;color:var(--dim);font-weight:600;margin-left:2px}
+  .wx .tblock .desc{color:var(--dim);font-size:.92em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wx .meta{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:4px;
+            color:var(--dim);font-size:.84em;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .wxi{display:block;flex:0 0 auto}
+  .wxi svg{display:block;width:100%;height:100%}
+  .wxi.lg{width:86px;height:86px}
+  .wxi.sm{width:26px;height:26px}
+  .wxi.xs{width:22px;height:22px}
+  .wx .hours{display:flex;gap:6px;flex:0 0 auto}
+  .wx .hours .h{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
+                background:var(--panel2);border-radius:10px;padding:7px 2px;min-width:0}
+  .wx .hours .ht{color:var(--dim);font-size:.72em;font-variant-numeric:tabular-nums}
+  .wx .hours .hv{font-weight:700;font-size:.92em;font-variant-numeric:tabular-nums}
+  .wx .days{display:flex;flex-direction:column;justify-content:space-evenly;flex:1;min-height:0;gap:2px}
+  .wx .days .d{display:flex;align-items:center;gap:10px;min-height:26px}
+  .wx .days .dd{width:3.4em;color:var(--dim);font-size:.9em;flex:0 0 auto}
+  .wx .days .lo{color:var(--dim);width:2.6em;text-align:right;font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .wx .days .hi{color:var(--text);width:2.6em;font-weight:600;font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .wx .days .range{flex:1;height:6px;border-radius:3px;background:var(--panel2);position:relative;overflow:hidden;min-width:12px}
+  .wx .days .range i{position:absolute;top:0;bottom:0;border-radius:3px;
+                     background:linear-gradient(90deg,#60a5fa,#fbbf24)}
+  .wx .idx{display:grid;gap:8px;flex:0 0 auto;
+           grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+  .wx .idx .ix{background:var(--panel2);border-radius:14px;padding:8px 16px;font-size:1em;
+               color:var(--dim);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wx .idx .ix b{color:var(--text);font-weight:700;margin-right:10px}
   .err{color:var(--danger);font-weight:700}
   .ring .track{fill:none;stroke:rgba(147,165,196,.18)}
   .ring .fill{fill:none;stroke-linecap:round}
@@ -116,12 +147,20 @@
   .ring .u{fill:var(--dim);font-family:inherit}
   .tick{stroke:var(--danger);stroke-width:2.5;stroke-linecap:round}
   .hint{color:var(--dim)}
+  body.cmp .wxi.lg{width:60px;height:60px}
+  body.cmp .wx .tblock .t{font-size:2.2em}
+  body.cmp .wx .days .d{gap:6px}
+  body.cmp .wx .days .dd{width:2.8em}
+  body.cmp .wx .days .lo,body.cmp .wx .days .hi{width:2.2em}
+  body.cmp .wx .days .wxi.sm{width:22px;height:22px}
+  body.cmp .wx .idx{grid-template-columns:repeat(2,minmax(0,1fr))}
+  body.cmp .wx .idx .ix{font-size:.85em;padding:6px 10px;border-radius:10px}
 </style>
 </head>
 <body>
   <div class="hdr">
     <div class="host"><b id="host">fnOS</b><span id="extra"></span><span class="offline">OFFLINE</span></div>
-    <div style="display:flex;gap:14px;align-items:baseline">
+    <div style="display:flex;gap:14px;align-items:center">
       <span class="pg" id="pg"></span><span class="clock" id="clock">--:--:--</span>
     </div>
   </div>
@@ -297,14 +336,163 @@ function calCardHtml(cal){
   var h='<div class="card" style="flex:1"><div class="chead"><span class="t">日历</span><span class="b">'
     +(cal?cal.year+"-"+("0"+cal.month).slice(-2):"")+'</span></div>';
   if(cal){
-    h+='<div class="cal"><div class="big-day"><span class="d">'+("0"+cal.day).slice(-2)+'</span>'
-      +'<span class="kv">'+esc(cal.weekday||"")+'</span></div><table><tr>'
+    h+='<div class="cal"><div class="hero"><span class="d">'+cal.month+'月'+cal.day+'日</span>'
+      +'<span class="wd">'+esc(String(cal.weekday||"").replace("周","星期"))+'</span></div>'
+      +'<div class="cal-grid"><table><tr>'
       +"一二三四五六日".split("").map(function(c){return "<th>"+c+"</th>";}).join("")+'</tr>'
       +(cal.weeks||[]).map(function(wk){return "<tr>"+wk.map(function(d){
           return "<td"+(d&&d.today?' class="today"':"")+">"+(d?d.day||d.d:"")+"</td>";}).join("")+"</tr>";}).join("")
-      +'</table></div>';}
+      +'</table></div></div>';}
   else h+='<div class="kv" style="flex:1">未启用</div>';
   return h+'</div>';}
+
+/* ---------- 天气图标（内联 SVG，按 WMO 天气码取图） ----------
+   云朵底形取自 Bootstrap Icons cloud-fill（MIT），其余为自绘几何图形。 */
+var WX_SVG = {
+  sun:'<defs><radialGradient id="wg-sun" cx=".35" cy=".3" r=".9">'
+    +'<stop offset="0" stop-color="#ffe082"/><stop offset="1" stop-color="#f59e0b"/></radialGradient></defs>'
+    +'<g stroke="#f59e0b" stroke-width="4" stroke-linecap="round">'
+    +'<line x1="52" y1="32" x2="58" y2="32"/><line x1="46.1" y1="17.9" x2="50.1" y2="13.9"/>'
+    +'<line x1="32" y1="12" x2="32" y2="6"/><line x1="17.9" y1="17.9" x2="13.9" y2="13.9"/>'
+    +'<line x1="12" y1="32" x2="6" y2="32"/><line x1="17.9" y1="46.1" x2="13.9" y2="50.1"/>'
+    +'<line x1="32" y1="52" x2="32" y2="58"/><line x1="46.1" y1="46.1" x2="50.1" y2="50.1"/></g>'
+    +'<circle cx="32" cy="32" r="13.5" fill="url(#wg-sun)"/>',
+  moon:'<defs><linearGradient id="wg-moon" x1="0" y1="0" x2="1" y2="1">'
+    +'<stop offset="0" stop-color="#f1f5f9"/><stop offset="1" stop-color="#b6c3d9"/></linearGradient></defs>'
+    +'<g transform="translate(9 7) scale(2.9)" fill="url(#wg-moon)">'
+    +'<path d="M6 .278a.768.768 0 0 1 .08.858 7.208 7.208 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277.527 0 1.04-.055 1.533-.16a.787.787 0 0 1 .81.316.733.733 0 0 1-.031.893A8.349 8.349 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.535 1.874 1.758 4.683.584z"/></g>',
+  cloud:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(4 14) scale(3.3)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>',
+  cloudy:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(20 0) scale(2.1)" fill="#9fb2cf" opacity=".5">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<g transform="translate(3 17) scale(3.2)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>',
+  pcloudy:'<defs><radialGradient id="wg-sun" cx=".35" cy=".3" r=".9">'
+    +'<stop offset="0" stop-color="#ffe082"/><stop offset="1" stop-color="#f59e0b"/></radialGradient>'
+    +'<linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g stroke="#f59e0b" stroke-width="3.5" stroke-linecap="round">'
+    +'<line x1="55.5" y1="19" x2="60" y2="19"/><line x1="52.1" y1="10.9" x2="55.3" y2="7.7"/>'
+    +'<line x1="44" y1="7.5" x2="44" y2="3"/><line x1="35.9" y1="10.9" x2="32.7" y2="7.7"/>'
+    +'<line x1="32.5" y1="19" x2="28" y2="19"/><line x1="52.1" y1="27.1" x2="55.3" y2="30.3"/></g>'
+    +'<circle cx="44" cy="19" r="8.5" fill="url(#wg-sun)"/>'
+    +'<g transform="translate(2 16) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>',
+  'pcloudy-n':'<defs><linearGradient id="wg-moon" x1="0" y1="0" x2="1" y2="1">'
+    +'<stop offset="0" stop-color="#f1f5f9"/><stop offset="1" stop-color="#b6c3d9"/></linearGradient>'
+    +'<linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(33 1) scale(1.8)" fill="url(#wg-moon)">'
+    +'<path d="M6 .278a.768.768 0 0 1 .08.858 7.208 7.208 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277.527 0 1.04-.055 1.533-.16a.787.787 0 0 1 .81.316.733.733 0 0 1-.031.893A8.349 8.349 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.535 1.874 1.758 4.683.584z"/></g>'
+    +'<g transform="translate(2 16) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>',
+  fog:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<g stroke="#a9bdd8" stroke-width="4" stroke-linecap="round" opacity=".75">'
+    +'<line x1="20" y1="50" x2="46" y2="50"/><line x1="16" y1="56" x2="40" y2="56"/></g>',
+  drizzle:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<g stroke="#38bdf8" stroke-width="4" stroke-linecap="round">'
+    +'<line x1="24" y1="49" x2="22.5" y2="54"/><line x1="33" y1="49" x2="31.5" y2="54"/>'
+    +'<line x1="42" y1="49" x2="40.5" y2="54"/></g>',
+  rain:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<g stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round">'
+    +'<line x1="23" y1="48" x2="20" y2="57"/><line x1="33" y1="48" x2="30" y2="57"/>'
+    +'<line x1="43" y1="48" x2="40" y2="57"/></g>',
+  heavyrain:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#c2d2e8"/><stop offset="1" stop-color="#7d92b4"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<g stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round">'
+    +'<line x1="19" y1="48" x2="16" y2="57"/><line x1="28" y1="48" x2="25" y2="57"/>'
+    +'<line x1="37" y1="48" x2="34" y2="57"/><line x1="46" y1="48" x2="43" y2="57"/></g>',
+  sleet:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<line x1="26" y1="48" x2="23" y2="56" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round"/>'
+    +'<circle cx="36" cy="52" r="3" fill="#7dd3fc"/><circle cx="45" cy="49" r="2.5" fill="#7dd3fc"/>',
+  snow:'<defs><linearGradient id="wg-cloud" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#d3dfee"/><stop offset="1" stop-color="#8fa3c3"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloud)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<circle cx="22" cy="51" r="3" fill="#7dd3fc"/><circle cx="32" cy="54" r="2.6" fill="#7dd3fc"/>'
+    +'<circle cx="42" cy="51" r="3" fill="#7dd3fc"/>',
+  thunder:'<defs><linearGradient id="wg-cloudd" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#a9b8d4"/><stop offset="1" stop-color="#64748b"/></linearGradient>'
+    +'<linearGradient id="wg-bolt" x1="0" y1="0" x2="0" y2="1">'
+    +'<stop offset="0" stop-color="#fde047"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>'
+    +'<g transform="translate(7 2) scale(3.1)" fill="url(#wg-cloudd)">'
+    +'<path d="M4.406 3.342A5.53 5.53 0 0 1 8 2c2.69 0 4.923 2 5.166 4.579C14.758 6.804 16 8.137 16 9.773 16 11.688 14.585 13.2 12.797 13.2H3.203C1.45 13.2 0 11.757 0 9.973c0-1.66 1.287-3.024 2.9-3.156A5.56 5.56 0 0 1 4.406 3.342z"/></g>'
+    +'<path d="M33 42 L41 42 L36.5 50 L42 50 L28.5 61.5 L33 52.5 L28.5 52.5 Z" fill="url(#wg-bolt)"/>'
+};
+var WX_TEXT_CODE = [["雷",95],["冰雹",96],["暴雨",65],["大雨",65],["中雨",63],["小雨",61],
+                    ["阵雨",61],["冻雨",66],["雪",73],["雾",45],["霾",45],["尘",45],
+                    ["阴",3],["多云",2],["晴",0]];
+function wxIconKind(code,night){
+  if(code==null)return "cloudy";
+  if(code===0)return night?"moon":"sun";
+  if(code===1||code===2)return night?"pcloudy-n":"pcloudy";
+  if(code===3)return "cloudy";
+  if(code===45||code===48)return "fog";
+  if(code>=51&&code<=57)return "drizzle";
+  if(code===61||code===63||code===80||code===81)return "rain";
+  if(code===65||code===82)return "heavyrain";
+  if(code===66||code===67)return "sleet";
+  if((code>=71&&code<=77)||code===85||code===86)return "snow";
+  if(code>=95)return "thunder";
+  return "cloudy";}
+function wxIconSvg(code,night,cls){
+  return '<span class="wxi '+cls+'"><svg viewBox="0 0 64 64">'
+    +WX_SVG[wxIconKind(code,night)]+'</svg></span>';}
+function wxCodeFromText(t){
+  t=String(t||"");
+  for(var i=0;i<WX_TEXT_CODE.length;i++)if(t.indexOf(WX_TEXT_CODE[i][0])>=0)return WX_TEXT_CODE[i][1];
+  return null;}
+function wxDayLabel(dateStr,idx){
+  if(idx===0)return "今天";
+  var p=String(dateStr||"").split("-"),
+      w=new Date(+p[0]||2000,(+p[1]||1)-1,+p[2]||1).getDay();
+  return "周"+"日一二三四五六".charAt(w);}
+function wxHoursHtml(wx){
+  var hs=(wx.hourly||[]).slice(0,6);
+  if(!hs.length)return "";
+  return '<div class="hours">'+hs.map(function(h){
+    return '<div class="h"><span class="ht">'+esc(h.time)+'</span>'
+      +wxIconSvg(h.text?wxCodeFromText(h.text):h.code,false,"xs")
+      +'<span class="hv">'+tempFmt(h.temp,0,false)+'°</span></div>';}).join("")+'</div>';}
+function wxDaysHtml(wx){
+  var days=(wx.daily||[]).slice(0,5);
+  if(!days.length)return "";
+  var los=days.map(function(d){return num(d.min);}).filter(function(v){return v!=null;}),
+      his=days.map(function(d){return num(d.max);}).filter(function(v){return v!=null;}),
+      lo=los.length?Math.min.apply(null,los):0,hi=his.length?Math.max.apply(null,his):1,
+      span=Math.max(1,hi-lo);
+  return '<div class="days">'+days.map(function(d,i){
+    var l=num(d.min),r=num(d.max),
+        left=l==null?0:Math.max(0,Math.min(90,(l-lo)/span*90)),
+        w=(l==null||r==null)?30:Math.max(9,Math.min(100-left,(r-l)/span*90));
+    return '<div class="d"><span class="dd">'+wxDayLabel(d.date,i)+'</span>'
+      +wxIconSvg(d.code,false,"sm")
+      +'<span class="lo">'+(l==null?"--":tempFmt(l,0,false)+"°")+'</span>'
+      +'<div class="range"><i style="left:'+left.toFixed(0)+'%;width:'+w.toFixed(0)+'%"></i></div>'
+      +'<span class="hi">'+(r==null?"--":tempFmt(r,0,false)+"°")+'</span></div>';}).join("")+'</div>';}
+function wxIdxHtml(wx){
+  var ix=(wx.indices||[]).slice(0,4);
+  if(!ix.length)return "";
+  return '<div class="idx">'+ix.map(function(i){
+    return '<span class="ix"><b>'+esc(i.name)+'</b>'+esc(i.category||i.level||"")+'</span>';}).join("")+'</div>';}
 
 function wxCardHtml(wx){
   wx=wx||{};
@@ -317,21 +505,20 @@ function wxCardHtml(wx){
     h+='<div class="err">'+esc(wx.error)+'</div>';
   } else if(hasData) {
     var srcNote = wx.error ? (wx.stale ? " · 缓存" : " · 更新失败") : "";
-    h+='<div class="wx"><div class="cur"><span class="t">'
-      +(cur.temp!=null?tempFmt(cur.temp,0,true):"--")+'</span>'
-      +'<span class="kv">'+esc(cur.text||"")+srcNote+'</span></div><div class="fc">';
-    (wx.daily||[]).slice(0,5).forEach(function(d){
-      h+='<div class="f"><span>'+esc((d.date||"").slice(5))+(d.text?" "+esc(d.text):"")+'</span><b>'
-        +(d.max!=null?tempFmt(d.max,0,false)+"/":"")+(d.min!=null?tempFmt(d.min,0,true):"--")+'</b></div>';});
-    if(wx.hourly&&wx.hourly.length){
-      h+='<div class="f"><span>'
-        +wx.hourly.slice(0,4).map(function(hr){return esc(hr.time)+" "+tempFmt(hr.temp,0,false);}).join(" · ")
-        +'</span></div>';}
-    if(wx.indices&&wx.indices.length){
-      h+='<div class="f"><span>'
-        +wx.indices.slice(0,2).map(function(ix){return esc(ix.name)+" "+esc(ix.category||ix.level||"");}).join(" · ")
-        +'</span></div>';}
-    h+='</div></div>';}
+    var hr=new Date().getHours(), night=hr<6||hr>=19,
+        d0=(wx.daily||[])[0]||{}, meta=[];
+    if(d0.max!=null||d0.min!=null)
+      meta.push("最高 "+(d0.max!=null?tempFmt(d0.max,0,false)+"°":"--")
+        +" · 最低 "+(d0.min!=null?tempFmt(d0.min,0,false)+"°":"--"));
+    if(cur.humidity!=null)meta.push("湿度 "+Math.round(Number(cur.humidity))+"%");
+    h+='<div class="wx">'
+      +'<div class="hero">'+wxIconSvg(cur.code,night,"lg")
+      +'<div class="tblock"><span class="t">'
+      +(cur.temp!=null?tempFmt(cur.temp,0,false):"--")+'<i>'+tunit()+'</i></span>'
+      +'<span class="desc">'+esc(cur.text||"--")+srcNote+'</span></div>'
+      +'<div class="meta">'+meta.map(function(m){return "<span>"+esc(m)+"</span>";}).join("")+'</div></div>'
+      +wxHoursHtml(wx)+wxDaysHtml(wx)+wxIdxHtml(wx)
+      +'</div>';}
   else h+='<div class="kv" style="flex:1">暂无数据</div>';
   return h+'</div>';}
 

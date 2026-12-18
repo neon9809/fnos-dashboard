@@ -48,7 +48,8 @@ DEFAULT_CONFIG = {
     "qweather_host": "devapi.qweather.com",
     "qweather_key": "",
     "weather_location": "",             # "经度,纬度" / LocationID / 城市名（空=用 weather_city）
-    "qweather_indices": "7",            # 生活指数 type ID，7=花粉过敏；见和风指数类型表
+    "qweather_indices": "7,9",          # 生活指数 type ID（逗号分隔），7=花粉过敏 9=感冒
+                                        # 类型表见 https://dev.qweather.com/docs/api/indices/indices-type/
     # 扩展模组（.neon-dash）：id -> {"enabled": bool, "config": {...}}
     "ext_modules": {},
     # 相册模块（显示器轮换）：filler=只补 Plan 拼卡页空半页；
@@ -305,7 +306,8 @@ class Config:
         for s in re.split(r"[^0-9]+", ids):
             if s and 0 < int(s) <= 30:
                 keep.append(s)
-        out["qweather_indices"] = ",".join(dict.fromkeys(keep)) or "7"
+        # 显示屏天气卡最多展示 4 个指数，超出部分截断
+        out["qweather_indices"] = ",".join(list(dict.fromkeys(keep))[:4]) or "7,9"
         mode = str(out.get("album_mode") or "filler")
         out["album_mode"] = mode if mode in ("filler", "page", "both") else "filler"
         out["admin_password"] = str(out.get("admin_password") or "")[:64]
@@ -503,7 +505,8 @@ class Config:
         if "qweather_indices" in patch:
             ids = str(patch["qweather_indices"] or "").strip()
             keep = [s for s in re.split(r"[^0-9]+", ids) if s and 0 < int(s) <= 30]
-            clean["qweather_indices"] = ",".join(dict.fromkeys(keep)) or "7"
+            # 与设置页一致：最多保留 4 个指数类型
+            clean["qweather_indices"] = ",".join(list(dict.fromkeys(keep))[:4]) or "7,9"
         if "album_mode" in patch:
             mode = str(patch["album_mode"] or "filler")
             if mode not in ("filler", "page", "both"):

@@ -128,14 +128,32 @@ function buildFpk(dir, outFile) {
     if (!fs.existsSync(abs)) continue;
     entries.push(entryFor({ rel: name, abs, dir: false }, dir, user));
   }
+  // 其它根级文件（如 LICENSE）：官方 fnpack 会一并打入
+  for (const name of fs.readdirSync(dir)) {
+    const abs = path.join(dir, name);
+    if (!fs.statSync(abs).isFile()) continue;
+    if (name === 'manifest' || name === 'ICON.PNG' || name === 'ICON_256.PNG') continue;
+    if (shouldExclude(name) || name.endsWith('.fpk')) continue;
+    entries.push(entryFor({ rel: name, abs, dir: false }, dir, user));
+  }
 
   // manifest: fnpack appends "checksum = md5(app.tgz)" during packing;
   // replicate it so installers can verify package integrity.
+  // 同时复刻 fnpack 的规范化：键按最宽键名对齐，值含双引号时用三引号包裹。
   {
     let mf = fs.readFileSync(path.join(dir, 'manifest'), 'utf8');
-    mf = mf.replace(/^checksum\s*=.*$\n?/gm, '').replace(/\n*$/, '\n');
+    mf = mf.replace(/^checksum\s*=.*$\n?/gm, '').replace(/\n*$/, '');
+    const lines = mf.split('\n').filter((l) => l.trim());
+    const width = Math.max(...lines.map((l) => l.split('=')[0].trim().length)) + 1;
+    mf = lines.map((l) => {
+      const i = l.indexOf('=');
+      const k = l.slice(0, i).trim();
+      const v = l.slice(i + 1).trim();
+      const vv = v.includes('"') ? `"""${v}"""` : v;
+      return k.padEnd(width) + '= ' + vv;
+    }).join('\n') + '\n';
     const md5 = require('node:crypto').createHash('md5').update(appTgz).digest('hex');
-    mf += `checksum              = ${md5}\n`;
+    mf += 'checksum'.padEnd(width) + '= ' + md5 + '\n';
     entries.push({
       path: 'manifest',
       type: 'file',

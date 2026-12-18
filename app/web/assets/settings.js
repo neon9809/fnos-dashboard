@@ -25,18 +25,26 @@ var VERIFY_BADGE = {
   unsigned: ["unsigned", "未签名"]
 };
 var QWEATHER_MASK = "••••••••";
+/* 类型 ID 以和风官方文档为准：
+   https://dev.qweather.com/docs/api/indices/indices-type/ */
+var QWEATHER_INDICES_MAX = 4;   // 显示屏天气卡最多展示 4 个指数
 var QWEATHER_INDICES = [
-  { id: "1",  name: "穿衣" },
+  { id: "1",  name: "运动" },
   { id: "2",  name: "洗车" },
-  { id: "3",  name: "旅游" },
-  { id: "4",  name: "感冒" },
-  { id: "5",  name: "运动" },
-  { id: "6",  name: "紫外线" },
+  { id: "3",  name: "穿衣" },
+  { id: "4",  name: "钓鱼" },
+  { id: "5",  name: "紫外线" },
+  { id: "6",  name: "旅游" },
   { id: "7",  name: "花粉过敏" },
   { id: "8",  name: "舒适度" },
-  { id: "9",  name: "交通" },
-  { id: "10", name: "钓鱼" },
-  { id: "11", name: "防晒" }
+  { id: "9",  name: "感冒" },
+  { id: "10", name: "空气污染扩散" },
+  { id: "11", name: "空调开启" },
+  { id: "12", name: "太阳镜" },
+  { id: "13", name: "化妆" },
+  { id: "14", name: "晾晒" },
+  { id: "15", name: "交通" },
+  { id: "16", name: "防晒" }
 ];
 
 var state = null;   // 本地可编辑草稿
@@ -255,7 +263,7 @@ function renderIndexCheckboxes() {
   var wrap = document.getElementById("idx-checkboxes");
   if (!wrap) return;
   wrap.textContent = "";
-  var enabled = (state.qweather_indices || "7").split(",").filter(Boolean);
+  var enabled = (state.qweather_indices || "7,9").split(",").filter(Boolean);
   QWEATHER_INDICES.forEach(function (idx) {
     var lab = document.createElement("label");
     var cb = document.createElement("input");
@@ -263,8 +271,17 @@ function renderIndexCheckboxes() {
     cb.checked = enabled.indexOf(idx.id) >= 0;
     cb.addEventListener("change", function () {
       var set = new Set((state.qweather_indices || "").split(",").filter(Boolean));
-      if (cb.checked) set.add(idx.id); else set.delete(idx.id);
-      state.qweather_indices = Array.from(set).join(",") || "7";
+      if (cb.checked) {
+        if (set.size >= QWEATHER_INDICES_MAX) {
+          cb.checked = false;
+          toast("生活指数最多选择 " + QWEATHER_INDICES_MAX + " 个", false);
+          return;
+        }
+        set.add(idx.id);
+      } else {
+        set.delete(idx.id);
+      }
+      state.qweather_indices = Array.from(set).join(",") || "7,9";
     });
     var span = document.createElement("span");
     span.textContent = idx.name;

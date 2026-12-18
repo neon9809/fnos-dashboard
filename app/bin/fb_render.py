@@ -1428,6 +1428,31 @@ class ObscuraDriver:
     """Obscura（Rust+V8）内置无头浏览器驱动：启动 `obscura serve`（CDP），
     通过浏览器级 WebSocket 建 target 会话，兼容现有 CDP 截图流程。"""
 
+    @staticmethod
+    def _system_tz_name():
+        """推导系统 IANA 时区名，供 V8/ICU 使用——TZ 缺失或不可解析时 V8 会
+        回退 UTC，导致页面时钟与系统时间不一致。
+        优先级：TRIM_SYS_TIMEZONE（fnOS 宿主注入）→ /etc/localtime 软链
+        → /etc/timezone。"""
+        name = (os.environ.get("TRIM_SYS_TIMEZONE") or "").strip()
+        if name and "\n" not in name:
+            return name
+        try:
+            target = os.path.realpath("/etc/localtime")
+            i = target.find("/zoneinfo/")
+            if i >= 0:
+                return target[i + len("/zoneinfo/"):].strip("/")
+        except OSError:
+            pass
+        try:
+            with open("/etc/timezone", "r", encoding="utf-8") as f:
+                name = f.read().strip()
+            if name:
+                return name
+        except OSError:
+            pass
+        return ""
+
     def __init__(self, obscura_bin, url, w, h, log_path, var_dir=None):
         import subprocess
         self.transport = "ws"
@@ -1452,9 +1477,15 @@ class ObscuraDriver:
             argv += ["--font-dir", d]
         try:
             self._errf = open(log_path, "wb")
+            # 显式为渲染内核指定系统时区：宿主环境可能缺失或给出错误 TZ，
+            # V8/ICU 拿不到可识别 TZ 时会回退 UTC，导致页面时钟与系统不一致。
+            env = dict(os.environ)
+            tz = self._system_tz_name()
+            if tz:
+                env["TZ"] = tz
             self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                       stdout=self._errf, stderr=subprocess.STDOUT,
-                                      start_new_session=True)
+                                      start_new_session=True, env=env)
             try:
                 import dash_proc
                 dash_proc.write_group_meta(self._var_dir, "obscura", self.p.pid)

@@ -359,7 +359,7 @@ class ModuleCache:
 
     def _qweather_indices(self, cfg, qkey, loc_str):
         host = cfg.get("qweather_host") or "devapi.qweather.com"
-        ids = cfg.get("qweather_indices") or "7"
+        ids = cfg.get("qweather_indices") or "7,9"
         data = self._http_json(
             "https://%s/v7/indices/1d?%s" % (host, urllib.parse.urlencode(
                 {"type": ids, "location": loc_str, "lang": "zh"})),
