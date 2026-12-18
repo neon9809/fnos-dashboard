@@ -142,6 +142,9 @@ jobs:
         env:
           FPK_SIGNING_KEY: ${{ secrets.FPK_SIGNING_KEY }}
           FPK_SIGNING_CERT: ${{ secrets.FPK_SIGNING_CERT }}
+          # build.sh [2/4] 会全量重打官方模组，重签需要 NDASH_KEY；
+          # 缺了它，上一步签好名的模组会被未签名的重打版覆盖
+          NDASH_KEY: ${{ secrets.NDASH_SIGNING_KEY }}
         run: |
           set -e
           export PATH="/tmp:$PATH"
