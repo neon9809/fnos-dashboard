@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 env:
-  APPNAME: neon-dashboard
+  APPNAME: com.fnos.dashboard
   PYTHON_VERSION: '3.11'
   PYTHONDONTWRITEBYTECODE: '1'
 
@@ -183,7 +183,7 @@ jobs:
           with open("obscura.lock.json", encoding="utf-8") as f:
               lock = json.load(f)
           # 自研 pack_fpk 兼容 checksum 行；fnpack 使用 META-INF/
-          appname = "neon-dashboard"
+          appname = "com.fnos.dashboard"
           for label, arch in (("x86_64", "x86_64"), ("arm64", "aarch64")):
               fpk = "dist/%s_%s_%s.fpk" % (appname, ver, label)
               assert os.path.isfile(fpk), "缺少产物: " + fpk
@@ -263,5 +263,5 @@ jobs:
         with:
           prerelease: ${{ startsWith(github.ref_name, 'beta-') }}
           files: |
-            dist/neon-dashboard_*.fpk
+            dist/com.fnos.dashboard_*.fpk
             dist/SHA256SUMS.txt

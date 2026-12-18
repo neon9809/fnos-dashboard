@@ -1,6 +1,6 @@
 #!/bin/bash
 # 安装后：根据安装向导生成默认显示配置
-APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
+APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 CFG_FILE="${ETC_DIR}/config.json"

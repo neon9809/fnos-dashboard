@@ -1,6 +1,6 @@
 #!/bin/bash
 # 卸载后：清理应用进程残留（仅清理归属本实例的进程，不按全机子串误杀）
-APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
+APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
 APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
 APP_BIN="${APP_DIR}/bin/dashboard.py"
 FB_BIN="${APP_DIR}/bin/fb_render.py"

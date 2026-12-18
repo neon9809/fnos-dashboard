@@ -1,3 +1,35 @@
 #!/bin/bash
-# 安装前：无特殊处理
+# 安装前：尽力迁移旧应用标识（neon-dashboard，0.2.0~0.3.1）的用户数据。
+#
+# 背景：0.3.2 起 appname 回归 com.fnos.dashboard，新安装的数据目录与旧版
+# 不同。本脚本在安装前把旧目录下仍有效的配置与相册复制到新目录；任何
+# 失败都不阻断安装（可按 README 从文件管理器手工迁移）。
+set +e
+
+OLD_VAR=/vol1/@appdata/neon-dashboard
+OLD_ETC=/vol1/@appconf/neon-dashboard
+NEW_VAR=${TRIM_PKGVAR:-/vol1/@appdata/com.fnos.dashboard}
+NEW_ETC=${TRIM_PKGETC:-/vol1/@appconf/com.fnos.dashboard}
+
+# 目标已有配置：说明装过新版或已迁移过，绝不覆盖
+if [ -e "$NEW_ETC/config.json" ]; then
+    echo "[install_init] 新目录已有 config.json，跳过迁移"
+    exit 0
+fi
+# 源不可读（未装过旧版/权限不足）：安静放弃
+if [ ! -d "$OLD_ETC" ] || [ ! -r "$OLD_ETC/config.json" ]; then
+    echo "[install_init] 未发现旧版（neon-dashboard）配置，跳过迁移"
+    exit 0
+fi
+
+mkdir -p "$NEW_ETC" "$NEW_VAR/photos" || exit 0
+cp "$OLD_ETC/config.json" "$NEW_ETC/config.json" && \
+    echo "[install_init] 已迁移旧配置 config.json"
+[ -r "$OLD_ETC/trusted_keys.json" ] && \
+    cp "$OLD_ETC/trusted_keys.json" "$NEW_ETC/trusted_keys.json"
+if [ -d "$OLD_VAR/photos" ]; then
+    cp -R "$OLD_VAR/photos/." "$NEW_VAR/photos/" && \
+        echo "[install_init] 已迁移旧相册 photos/"
+fi
+echo "[install_init] 迁移完成（尽力而为模式，缺失项可从 $OLD_ETC/$OLD_VAR 手工补）"
 exit 0

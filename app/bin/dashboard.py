@@ -118,11 +118,11 @@ def main():
     # 实体屏只读相册令牌（0600）；渲染页通过一次性查询参数换取 HttpOnly Cookie
     dash_http.ensure_renderer_token(var_dir)
 
-    app_name = os.environ.get("TRIM_APPNAME", "neon-dashboard")
-    # 网关前缀：cmd/main 统一注入（TRIM_GATEWAY_PREFIX）；未注入时按官方文档
-    # 取 /app/<appname>。注意：1.2.1202 实测带点前缀未注册（Not Found），
-    # 故打包配置使用无点前缀 /app/dashboard
-    gateway_prefix = os.environ.get("TRIM_GATEWAY_PREFIX") or "/app/" + app_name
+    app_name = os.environ.get("TRIM_APPNAME", "com.fnos.dashboard")
+    # 网关前缀：cmd/main 统一注入（TRIM_GATEWAY_PREFIX）；未注入时按官方规则
+    # 取 /app/<appname>。官方确认网关 URL 会将 appname 中的点替换为横线，
+    # 故 com.fnos.dashboard 的实际前缀为 /app/com-fnos-dashboard。
+    gateway_prefix = os.environ.get("TRIM_GATEWAY_PREFIX") or "/app/" + app_name.replace(".", "-")
     dash_http.Handler.gateway_prefix = gateway_prefix
 
     server = ThreadingHTTPServer((args.host, args.port), dash_http.Handler)

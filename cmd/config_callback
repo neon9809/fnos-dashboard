@@ -1,7 +1,7 @@
 #!/bin/bash
 # 配置后：应用配置向导的新设置（字段名即环境变量名，统一 wizard_ 前缀）。
 # fb 进程级配置（fb_enabled 等）由后端配置看门狗在 2 秒内检测到变化并自动重启渲染进程。
-APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
+APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 CFG_FILE="${ETC_DIR}/config.json"

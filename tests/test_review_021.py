@@ -86,7 +86,7 @@ class _HandlerServer(unittest.TestCase):
             "etc_dir": os.path.dirname(self.etc),
             "ext": self.ext,
             "http_port": 0,
-            "gateway_prefix": "/app/neon-dashboard",
+            "gateway_prefix": "/app/com-fnos-dashboard",
             "web_root": os.path.join(ROOT, "app", "web"),
         })
         self.srv = dash_http.ThreadingHTTPServer(("127.0.0.1", 0), handler)

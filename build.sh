@@ -132,7 +132,9 @@ if [ -z "$FPK_RAW" ] || [ ! -f "$FPK_RAW" ]; then
     exit 1
 fi
 mkdir -p dist
-OUT="dist/${APPNAME:-neon-dashboard}_${VER}_${ARCH_TAG}.fpk"
+# 产物命名以 manifest 的 appname 为准（APPNAME 环境变量可覆盖）
+APPNAME="${APPNAME:-$(grep -E '^appname=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')}"
+OUT="dist/${APPNAME}_${VER}_${ARCH_TAG}.fpk"
 mv "$FPK_RAW" "$OUT"
 echo "输出：$OUT ($(du -h "$OUT" | cut -f1))"
 

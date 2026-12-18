@@ -1,13 +1,13 @@
 {
     ".url": {
-        "neon-dashboard.settings": {
+        "com.fnos.dashboard.settings": {
             "title": "状态监视设置",
             "icon": "images/icon-{0}.png",
             "type": "iframe",
             "protocol": "",
-            "gatewayPrefix": "/app/neon-dashboard",
+            "gatewayPrefix": "/app/com-fnos-dashboard",
             "gatewaySocket": "app.sock",
-            "url": "/app/neon-dashboard/settings",
+            "url": "/app/com-fnos-dashboard/settings",
             "allUsers": false,
             "control": {
                 "accessPerm": "readonly"

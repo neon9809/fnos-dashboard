@@ -1,6 +1,6 @@
 #!/bin/bash
 # fnOS 状态监视 —— 启停与状态检查（Web 服务 + 显示器渲染进程）
-APP_NAME="${TRIM_APPNAME:-neon-dashboard}"
+APP_NAME="${TRIM_APPNAME:-com.fnos.dashboard}"
 APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
 APP_BIN="${APP_DIR}/bin/dashboard.py"
 FB_BIN="${APP_DIR}/bin/fb_render.py"
@@ -14,7 +14,7 @@ FB_LOG_FILE="${VAR_DIR}/fb.log"
 PORT="${TRIM_SERVICE_PORT:-8199}"
 CFG_FILE="${ETC_DIR}/config.json"
 # 统一网关前缀：文档要求「公开路径中避免使用点号」，故用无点前缀
-export TRIM_GATEWAY_PREFIX="${TRIM_GATEWAY_PREFIX:-/app/neon-dashboard}"
+export TRIM_GATEWAY_PREFIX="${TRIM_GATEWAY_PREFIX:-/app/com-fnos-dashboard}"
 
 # 声明了 install_dep_apps=python312 作兜底：系统 python3（含 python3-pil）优先
 if ! command -v python3 >/dev/null 2>&1 && [ -d /var/apps/python312/target/bin ]; then
