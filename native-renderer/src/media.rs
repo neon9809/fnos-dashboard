@@ -8,7 +8,8 @@ use tiny_skia::{Pixmap, Transform};
 // Crop before scaling so a panorama cannot allocate a huge intermediate canvas.
 pub fn photo(dir: &Path, stamp: &str, a: Area) -> Option<Pixmap> {
     let ext = stamp.split_once(':')?.0;
-    if dir.as_os_str().is_empty() || !matches!(ext, "jpg" | "jpeg" | "png" | "webp") {
+    // The album accepts JPEG uploads only; anything else on disk is ignored.
+    if dir.as_os_str().is_empty() || !matches!(ext, "jpg" | "jpeg") {
         return None;
     }
     let path = dir.join(format!("current.{ext}"));

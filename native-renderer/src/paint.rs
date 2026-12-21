@@ -92,6 +92,7 @@ pub struct Painter {
     fonts: FontSystem,
     glyphs: SwashCache,
     icons: HashMap<(bool, Rgb, u32), Pixmap>,
+    rotated: Vec<u8>,
 }
 
 fn shape(fonts: &mut FontSystem, s: &str, px: f32) -> (Buffer, f32) {
@@ -121,7 +122,37 @@ impl Painter {
             icons: HashMap::new(),
             photos: Default::default(),
             weather: HashMap::new(),
+            rotated: Vec::new(),
         })
+    }
+
+    /// Turn a painted canvas into the frame the display expects. The canvas is
+    /// laid out with swapped sides for 90/270, so the result is always a whole
+    /// frame. One buffer is reused; no allocation after the first request.
+    pub fn rotate(&mut self, p: &Pixmap, rotate: u32) -> &[u8] {
+        let (w, h) = (p.width() as usize, p.height() as usize);
+        let (fw, fh) = if rotate == 180 { (w, h) } else { (h, w) };
+        self.rotated.clear();
+        self.rotated.resize(fw * fh * 4, 0);
+        let (src, dst) = (p.data(), &mut self.rotated);
+        // 32x32 tiles keep the strided side of the transpose inside L1.
+        const T: usize = 32;
+        for y0 in (0..fh).step_by(T) {
+            for x0 in (0..fw).step_by(T) {
+                for y in y0..(y0 + T).min(fh) {
+                    for x in x0..(x0 + T).min(fw) {
+                        let (sx, sy) = match rotate {
+                            90 => (w - 1 - y, x),
+                            180 => (w - 1 - x, h - 1 - y),
+                            _ => (y, h - 1 - x),
+                        };
+                        dst[(y * fw + x) * 4..(y * fw + x) * 4 + 4]
+                            .copy_from_slice(&src[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4]);
+                    }
+                }
+            }
+        }
+        dst
     }
 
     fn text(&mut self, p: &mut Pixmap, a: Area, s: &str, size: f32, [r, g, b]: Rgb, align: Align) {

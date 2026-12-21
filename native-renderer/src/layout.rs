@@ -109,10 +109,10 @@ impl Node {
             .collect::<Result<Vec<_>, _>>()?;
         let mut style = Style {
             flex_grow: self.weight,
-            flex_basis: length(0.),
+            flex_basis: length(0f32),
             min_size: Size {
-                width: length(0.),
-                height: length(0.),
+                width: length(0f32),
+                height: length(0f32),
             },
             gap: Size {
                 width: length(self.gap),
@@ -131,8 +131,8 @@ impl Node {
             Axis::Row => (),
             Axis::Grid(cols) => {
                 style.display = Display::Grid;
-                style.grid_template_columns = vec![fr(1.); cols];
-                style.grid_template_rows = vec![fr(1.); children.len().div_ceil(cols)];
+                style.grid_template_columns = vec![fr(1f32); cols];
+                style.grid_template_rows = vec![fr(1f32); children.len().div_ceil(cols)];
             }
         }
         tree.new_with_children(style, &children)

@@ -259,43 +259,70 @@ class ExtPayloadContractTests(_HandlerServer):
 
 
 class PhotoAndBootTests(_HandlerServer):
-    def test_renderer_token_reads_album_without_admin(self):
+    def test_album_is_admin_only_and_old_renderer_token_is_gone(self):
         pdir = os.path.join(self.var, "photos")
         os.makedirs(pdir)
-        png = b"\x89PNG\r\n\x1a\n" + b"IMGDATA"
-        with open(os.path.join(pdir, "current.png"), "wb") as f:
-            f.write(png)
-        tok = dash_http.ensure_renderer_token(self.var)
+        jpg = b"\xff\xd8\xff" + b"IMGDATA"
+        with open(os.path.join(pdir, "current.jpg"), "wb") as f:
+            f.write(jpg)
         # 未认证不可读相册
         st, _, _ = self._req("GET", "/api/photos/current", admin=False, raw=True)
         self.assertEqual(st, 403)
-        # 渲染器令牌（头方式）可读，同时不获得管理能力
-        st, body, _ = self._req("GET", "/api/photos/current", admin=False,
-                                headers={"X-FB-Token": tok}, raw=True)
+        # 旧版渲染页用的令牌（头或 Cookie）与页面本身都已移除，不再授予任何访问
+        tok = "f" * 48
+        st, _, _ = self._req("GET", "/api/photos/current", admin=False,
+                             headers={"X-FB-Token": tok}, raw=True)
+        self.assertEqual(st, 403)
+        st, _, rh = self._req("GET", "/api/photos/current", admin=False,
+                              headers={"Cookie": "fb_renderer=%s" % tok}, raw=True)
+        self.assertEqual(st, 403)
+        self.assertNotIn("set-cookie", rh)
+        st, _, _ = self._req("GET", "/fb?fb_token=%s" % tok, admin=False, raw=True)
+        self.assertEqual(st, 404)
+        self.assertFalse(hasattr(dash_http, "ensure_renderer_token"))
+        # 管理员照常可读
+        st, body, _ = self._req("GET", "/api/photos/current", admin=True, raw=True)
         self.assertEqual(st, 200)
-        self.assertEqual(body, png)
-        st, info, _ = self._req("GET", "/api/photos/info", admin=False,
-                                headers={"X-FB-Token": tok})
+        self.assertEqual(body, jpg)
+        st, info, _ = self._req("GET", "/api/photos/info", admin=True)
         self.assertEqual(st, 200)
         self.assertTrue(info["exists"])
-        st, _, _ = self._req("GET", "/api/settings", admin=False,
-                             headers={"X-FB-Token": tok})
-        self.assertEqual(st, 403)
-        # 页面一次性 token 换 HttpOnly Cookie，之后 Cookie 也可读相册
-        st, body, rh = self._req("GET", "/fb?fb_token=%s" % tok, admin=False, raw=True)
-        self.assertEqual(st, 200)
-        self.assertIn("fb_renderer=%s" % tok, rh.get("set-cookie", ""))
-        st, body, _ = self._req("GET", "/api/photos/current", admin=False,
-                                headers={"Cookie": "fb_renderer=%s" % tok}, raw=True)
-        self.assertEqual(st, 200)
-        self.assertEqual(body, png)
-        # 错误 token 不设 Cookie
-        st, _, rh = self._req("GET", "/fb?fb_token=wrong", admin=False, raw=True)
-        self.assertNotIn("set-cookie", rh)
+
+    def test_photo_upload_accepts_jpeg_up_to_2mb_only(self):
+        pdir = os.path.join(self.var, "photos")
+        os.makedirs(pdir)
+        # 旧版本留下的 PNG 不再被当作相册图片，也不会被删除
+        with open(os.path.join(pdir, "current.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"OLD")
+        st, info, _ = self._req("GET", "/api/photos/info", admin=True)
+        self.assertFalse(info["exists"])
+        limit = 2 * 1024 * 1024
+        st, body, _ = self._req("POST", "/api/photos/upload?ext=JPEG",
+                             body=b"\xff\xd8\xff" + b"\x00" * (limit - 3))
+        self.assertTrue(body.get("ok"), body)
+        target = os.path.join(pdir, "current.jpg")
+        self.assertEqual(os.path.getsize(target), limit)
+        with open(target, "rb") as f:
+            before = f.read()
+        for ext, data, err in (("jpg", b"\xff\xd8\xff" + b"\x00" * limit, "2MB"),
+                               ("jpg", b"\xff\xd8\xff" + b"\x00" * (limit + 4096), "2MB"),
+                               ("png", b"\x89PNG\r\n\x1a\n" + b"P" * 10, "JPG 格式"),
+                               ("webp", b"RIFF\x00\x00\x00\x00WEBP", "JPG 格式"),
+                               ("jpg", b"GIF89a" + b"\x00" * 10, "JPG 格式")):
+            st, body, _ = self._req("POST", "/api/photos/upload?ext=" + ext, body=data)
+            self.assertEqual(st, 400, ext)
+            self.assertFalse(body.get("ok"))
+            self.assertIn(err, body["error"])
+        with open(target, "rb") as f:                # 被拒的上传不改动旧图
+            self.assertEqual(f.read(), before)
+        # 成功的上传会把其它格式的残留文件一并清理
+        st, body, _ = self._req("POST", "/api/photos/upload?ext=jpg", body=b"\xff\xd8\xffNEW")
+        self.assertTrue(body.get("ok"), body)
+        self.assertEqual(os.listdir(pdir), ["current.jpg"])
 
     def test_photo_concurrent_uploads_leave_exactly_one_image(self):
-        jpg = b"\xff\xd8\xff" + b"J" * 200
-        png = b"\x89PNG\r\n\x1a\n" + b"P" * 200
+        first = b"\xff\xd8\xff" + b"A" * 200
+        second = b"\xff\xd8\xff" + b"B" * 200
         for i in range(8):
             res = []
             barrier = threading.Barrier(2)
@@ -305,16 +332,16 @@ class PhotoAndBootTests(_HandlerServer):
                 res.append(self._req("POST", "/api/photos/upload?ext=" + ext,
                                      body=data, raw=False)[1])
 
-            t1 = threading.Thread(target=up, args=("jpg", jpg))
-            t2 = threading.Thread(target=up, args=("png", png))
+            t1 = threading.Thread(target=up, args=("jpg", first))
+            t2 = threading.Thread(target=up, args=("jpeg", second))
             t1.start(); t2.start(); t1.join(5); t2.join(5)
             self.assertTrue(all(r.get("ok") for r in res), res)
             pdir = os.path.join(self.var, "photos")
             files = [n for n in os.listdir(pdir) if n.startswith("current.")]
-            self.assertEqual(len(files), 1, "iteration %d lost photo: %r" % (i, files))
-            with open(os.path.join(pdir, files[0]), "rb") as f:
+            self.assertEqual(files, ["current.jpg"], "iteration %d" % i)
+            with open(os.path.join(pdir, "current.jpg"), "rb") as f:
                 data = f.read()
-            self.assertIn(data, (jpg, png))
+            self.assertIn(data, (first, second))
 
     def test_boot_ready_requires_first_frame(self):
         script = os.path.join(self.tmp, "fb_render_dummy.py")
@@ -325,6 +352,7 @@ class PhotoAndBootTests(_HandlerServer):
             time.sleep(0.2)
             dash_proc.write_proc_meta(self.var, "fb", proc.pid, script)
             boot = os.path.join(self.var, "boot_state.json")
+            # 原生渲染器没有「页面就绪」阶段：未写出首帧一律算启动中
             with open(boot, "w") as f:
                 json.dump({"stage": "ready", "pct": 100, "pid": proc.pid,
                            "ts": time.time()}, f)
@@ -332,7 +360,7 @@ class PhotoAndBootTests(_HandlerServer):
                 st, body, _ = self._req("GET", "/api/fb/boot")
                 self.assertEqual(st, 200)
                 self.assertTrue(body["renderer"])
-                self.assertEqual(body["state"], "page-ready")
+                self.assertEqual(body["state"], "starting")
                 with open(boot, "w") as f:
                     json.dump({"stage": "first-frame", "pct": 100,
                                "pid": proc.pid, "ts": time.time()}, f)

@@ -26,11 +26,12 @@ def check(path, output=None, run=False, qemu=None):
     with tarfile.open(fileobj=archive, mode="r:gz") as app:
         names = set(app.getnames())
         for name in ["config/privilege", "config/resource", "bin/fb_render.py", "bin/fb_native.py", "bin/dashboard.py",
-                     "bin/neon_mod_runner.py", "web/assets/settings.js", "fonts/NotoSansSC-Regular.otf"]:
+                     "bin/neon_mod_runner.py", "web/assets/settings.js", "fonts/NotoSansSC-Regular.otf",
+                     "bin/native/THIRD-PARTY-NOTICES.txt"]:
             assert name in names, name
         for mod in ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan"):
             assert "bin/%s.neon-dash" % mod in names
-        assert not any("obscura" in n.lower() or "__pycache__" in n for n in names)
+        assert not any("obscura" in n.lower() or "__pycache__" in n or n.endswith("fb.html") for n in names)
         assert {n for n in names if n.endswith("/fnos-native-renderer")} == {
             "bin/native/%s/fnos-native-renderer" % arch for arch in targets}
         for arch in targets:

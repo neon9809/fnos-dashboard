@@ -53,6 +53,17 @@ def main():
             path = args.output / ("%dx%d-%s.png" % (w, h, theme))
             path.write_bytes(dash_http.bgra_to_png(w, h, pixels, w*4))
             print(path)
+        # Sideways-mounted displays: Rust turns the canvas, so each file is
+        # already in display orientation (800x600) and can be eyeballed as-is.
+        for angle in (90, 180, 270):
+            cw, ch = (600, 800) if angle in (90, 270) else (800, 600)
+            req = fb_native.request(cw, ch, example(3), {"theme": "midnight"},
+                                    fb_render.PALETTES, clock="19:28:06")
+            req["rotate"] = angle
+            pixels = driver.render(req)
+            path = args.output / ("800x600-rotate%d.png" % angle)
+            path.write_bytes(dash_http.bgra_to_png(800, 600, pixels, 800*4))
+            print(path)
         wx = {"city": "杭州", "current": {"text": "晴", "temp": 24, "humidity": 58, "code": 0},
               "daily": [{"date": "2026-06-%02d" % (i+5), "min": 14+i,
                          "max": 23+i, "code": code} for i,code in enumerate([0,2,61,80,95])],

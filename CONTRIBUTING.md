@@ -57,7 +57,9 @@ python3 app/bin/dashboard.py --host 127.0.0.1 --allow-loopback-admin --port 8199
 
 ### 显示器渲染
 
-- `app/bin/fb_native.py` 按架构选择程序，生成轮播列表，校验返回的帧长和读写超时。`fb_render.py` 独立拉取模组数据，控制重启、旋转和写屏。
+- `app/bin/fb_native.py` 按架构选择程序，生成轮播列表，校验返回的帧长和读写超时，并把 NaN / Infinity 归为未知后再发给渲染器。`fb_render.py` 独立拉取模组数据，控制重启和写屏；显示方向的旋转由 Rust 输出整帧。
+- 相册只收 JPG（不超过 2MB）。修改格式或上限时同步 `dash_http.py`、`fb_native.photo_version`、`media.rs` 和设置页。
+- `native-renderer/THIRD-PARTY-NOTICES.md` 列出静态二进制链接的全部第三方库及许可全文，随包放在 `app/bin/native/`。改动 `Cargo.lock` 后要重新生成。
 - `native-renderer/src/dashboard.rs` 和 `dashboard/pages.rs` 描述页面，`layout.rs` 统一计算边界。添加卡片时在布局测试中覆盖窄屏、长中文、空数据和满载情况。
 - 文字和图形必须落在分配的区域内，只有页头变化时要验证局部刷新与整帧逐字节一致。
 - 主题色需同步 Web 样式、面板与设置页、`fb_render.PALETTES` 和 `fb_native.PANELS`。

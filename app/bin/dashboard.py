@@ -114,8 +114,6 @@ def main():
     dash_http.Handler.http_port = args.port
     # 默认不把 TCP 回环当作管理员：本地开发需显式 --allow-loopback-admin 或设置管理密码
     dash_http.Handler.allow_loopback_admin = bool(args.allow_loopback_admin)
-    # 实体屏只读相册令牌（0600）；渲染页通过一次性查询参数换取 HttpOnly Cookie
-    dash_http.ensure_renderer_token(var_dir)
 
     app_name = os.environ.get("TRIM_APPNAME", "com.fnos.dashboard")
     # 网关前缀：cmd/main 统一注入（TRIM_GATEWAY_PREFIX）；未注入时按官方规则

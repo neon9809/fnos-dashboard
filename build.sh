@@ -84,10 +84,10 @@ if [ "$ARCH_KEY" = "all" ]; then targets=(x86_64 aarch64); fi
 echo "[4/4] 编译原生显示器程序并准备构建目录..."
 (
     cd native-renderer
+    # The crates are pure Rust; rust-lld from the toolchain links both musl targets
+    # from any host (Linux, macOS, x86_64 or ARM) without a cross C toolchain.
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER:-rust-lld}"
-    if [ "$(uname -m)" != "x86_64" ]; then
-        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER:-rust-lld}"
-    fi
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER:-rust-lld}"
     target_args=()
     for arch in "${targets[@]}"; do
         target_args+=(--target "$arch-unknown-linux-musl")

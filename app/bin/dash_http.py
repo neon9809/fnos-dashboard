@@ -15,7 +15,6 @@ import json
 import os
 import pwd
 import re
-import secrets
 import signal
 import socket
 import stat
@@ -140,41 +139,6 @@ def fb_bin_path():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "fb_render.py")
 
 
-def ensure_renderer_token(var_dir):
-    """确保渲染器只读能力令牌存在（var/fb.token，0600），返回令牌字符串。
-
-    该令牌只允许读取相册信息/图片（实体屏页面需要），不授予任何管理能力。
-    """
-    path = os.path.join(var_dir, "fb.token")
-    try:
-        with open(path, "r", encoding="ascii") as f:
-            tok = f.read().strip()
-        if len(tok) >= 32:
-            return tok
-    except OSError:
-        pass
-    tok = secrets.token_hex(24)
-    try:
-        os.makedirs(var_dir, exist_ok=True)
-        tmp = "%s.%d.tmp" % (path, os.getpid())
-        with open(tmp, "w", encoding="ascii") as f:
-            f.write(tok)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except OSError:
-        pass
-    return tok
-
-
-def _read_renderer_token(var_dir):
-    try:
-        with open(os.path.join(var_dir, "fb.token"), "r", encoding="ascii") as f:
-            tok = f.read().strip()
-        return tok if len(tok) >= 32 else ""
-    except OSError:
-        return ""
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "fnos-dashboard/" + APP_VERSION
     protocol_version = "HTTP/1.1"
@@ -221,25 +185,6 @@ class Handler(BaseHTTPRequestHandler):
         if uid == os.geteuid():
             return False      # 本应用自身进程不得冒充网关
         return uid in _gateway_uids()
-
-    def _cookie_token(self):
-        raw = self.headers.get("Cookie") or ""
-        for part in raw.split(";"):
-            k, _, v = part.strip().partition("=")
-            if k == "fb_renderer" and v:
-                return v.strip()
-        return ""
-
-    def _is_renderer(self):
-        """实体屏渲染器只读身份：持有 var/fb.token 派生的头或 Cookie。"""
-        token = _read_renderer_token(self.var_dir)
-        if not token:
-            return False
-        got = (self.headers.get("X-FB-Token") or "").strip() or self._cookie_token()
-        if not got:
-            return False
-        return hmac.compare_digest(got.encode("ascii", "ignore"),
-                                   token.encode("ascii"))
 
     def _conn_loopback(self):
         try:
@@ -290,13 +235,10 @@ class Handler(BaseHTTPRequestHandler):
                                    expect.encode("ascii"))
 
     # ---- 相册模块（var/photos） ----
-    PHOTO_EXTS = ("jpg", "jpeg", "png", "webp")
-    PHOTO_MAGIC = {
-        "jpg": (b"\xff\xd8\xff",),
-        "jpeg": (b"\xff\xd8\xff",),
-        "png": (b"\x89PNG\r\n\x1a\n",),
-        "webp": (b"RIFF",),
-    }
+    # 只收 JPEG：渲染器只需一种解码器，2MB 也足以覆盖常见屏幕的封面裁切。
+    PHOTO_EXTS = ("jpg", "jpeg")
+    PHOTO_MAGIC = {"jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",)}
+    PHOTO_MAX_BYTES = 2 * 1024 * 1024
 
     def _photo_path(self):
         pdir = os.path.join(self.var_dir, "photos")
@@ -313,16 +255,13 @@ class Handler(BaseHTTPRequestHandler):
         if ext == "jpeg":
             ext = "jpg"
         if ext not in self.PHOTO_EXTS:
-            return False, "仅支持 jpg / png / webp"
+            return False, "仅支持 JPG 格式图片"
         if not body:
             return False, "缺少图片数据"
-        if len(body) > 10 * 1024 * 1024:
-            return False, "图片超过 10MB"
-        if ext == "webp":
-            if len(body) < 12 or body[:4] != b"RIFF" or body[8:12] != b"WEBP":
-                return False, "文件内容与 webp 格式不符"
-        elif not any(body.startswith(m) for m in self.PHOTO_MAGIC[ext]):
-            return False, "文件内容与 %s 格式不符" % ext
+        if len(body) > self.PHOTO_MAX_BYTES:
+            return False, "图片超过 2MB"
+        if not any(body.startswith(m) for m in self.PHOTO_MAGIC[ext]):
+            return False, "文件内容与 JPG 格式不符"
         pdir = os.path.join(self.var_dir, "photos")
         target = os.path.join(pdir, "current." + ext)
         tmp = "%s.%d.%d.tmp" % (target, os.getpid(), threading.get_ident())
@@ -402,8 +341,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.config.public()
         return public_config(self.config.get() if cfg is None else cfg)
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8",
-              extra_headers=None):
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         elif isinstance(body, str):
@@ -412,8 +350,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        for k, v in (extra_headers or ()):
-            self.send_header(k, v)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -433,7 +369,21 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             length = 0
-        if length <= 0 or length > limit:
+        if length <= 0:
+            return None
+        if length > limit:
+            # 先读完并丢弃再应答，客户端才能收到错误信息而不是发送途中连接被断开；
+            # 超过这个量级直接断开，避免为一个注定被拒的请求长时间占用线程。
+            if length > 65 * 1024 * 1024:
+                self.close_connection = True
+                return None
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    self.close_connection = True
+                    break
+                remaining -= len(chunk)
             return None
         return self.rfile.read(length)
 
@@ -568,10 +518,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # ---- 管理面：网关管理员（X-Trim-Isadmin）或有效 X-Admin-Token ----
-        # 实体屏渲染器凭 var/fb.token 只可读取相册信息/当前图（不授予管理能力）
-        renderer_photo = (path in ("/api/photos/info", "/api/photos/current")
-                          and self._is_renderer())
-        if not self._is_admin() and not renderer_photo:
+        if not self._is_admin():
             if path == "/settings" or path.startswith("/settings/") or \
                     path.startswith("/api/fb/") or path.startswith("/api/ext/") or \
                     path.startswith("/api/photos/") or \
@@ -585,34 +532,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/settings":
             return self._serve_static("/settings.html")
-        if path == "/fb/":
-            # 尾斜杠会让相对 fetch('api/status') 落到 /fb/api/status；统一重定向到 /fb
-            self.send_response(302)
-            self.send_header("Location", (self.gateway_prefix or "") + "/fb")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if path == "/fb":
-            full = self._static_path("/fb.html")
-            if full is None:
-                self._send_json(404, {"ok": False, "error": "Not Found"})
-                return
-            try:
-                with open(full, "rb") as f:
-                    body = f.read()
-            except OSError:
-                self._send_json(404, {"ok": False, "error": "Not Found"})
-                return
-            extra = []
-            tok = _read_renderer_token(self.var_dir)
-            if tok:
-                from urllib.parse import parse_qs
-                q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-                given = (q.get("fb_token") or [""])[0]
-                if given and hmac.compare_digest(given, tok):
-                    extra.append(("Set-Cookie",
-                                  "fb_renderer=%s; Path=/; HttpOnly; SameSite=Strict" % tok))
-            return self._send(200, body, ctype=MIME[".html"], extra_headers=extra)
         if path == "/api/fb/info":
             self._send_json(200, {"ok": True, "fb": self._fb_info()})
             return
@@ -643,8 +562,6 @@ class Handler(BaseHTTPRequestHandler):
                     else (stage or "idle")
             elif stage in ("first-frame", "streaming") and age < 30:
                 state = "ready"          # 仅真正写出首帧/持续出帧才算就绪
-            elif stage == "ready":
-                state = "page-ready"     # 页面就绪但尚未写出首帧
             elif stage == "error":
                 state = "error"
             elif stage == "unsupported":
@@ -684,10 +601,9 @@ class Handler(BaseHTTPRequestHandler):
             if pp is None:
                 self._send_json(404, {"ok": False, "error": "尚未上传相册图片"})
                 return
-            ctype = {"jpg": "image/jpeg", "jpeg": "image/jpeg",
-                     "png": "image/png", "webp": "image/webp"}.get(
-                         os.path.splitext(pp)[1].lower().lstrip("."),
-                         "application/octet-stream")
+            ctype = {"jpg": "image/jpeg", "jpeg": "image/jpeg"}.get(
+                os.path.splitext(pp)[1].lower().lstrip("."),
+                "image/jpeg")
             try:
                 with open(pp, "rb") as f:
                     body = f.read()
@@ -733,9 +649,14 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs
             q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             ext = (q.get("ext") or [""])[0]
-            data = self._read_body(10 * 1024 * 1024 + 1024)
+            data = self._read_body(self.PHOTO_MAX_BYTES + 1024)
             if data is None:
-                self._send_json(400, {"ok": False, "error": "无效的图片数据"})
+                try:
+                    too_big = int(self.headers.get("Content-Length", "0")) > self.PHOTO_MAX_BYTES
+                except ValueError:
+                    too_big = False
+                self._send_json(400, {"ok": False,
+                                      "error": "图片超过 2MB" if too_big else "无效的图片数据"})
                 return
             ok, err = self._photo_upload(data, ext)
             self._send_json(200 if ok else 400,
@@ -899,7 +820,6 @@ def restart_fb_renderer(config, var_dir, port):
         if not os.path.isfile(fb_bin):
             _fb_log(var_dir, "restart: 未拉起（缺少 %s）" % fb_bin)
             return None
-        ensure_renderer_token(var_dir)
         log_path = os.path.join(var_dir, "fb.log")
         log = None
         try:

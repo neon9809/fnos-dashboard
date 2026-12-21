@@ -212,7 +212,7 @@ jobs:
                            "bin/dash_stats.py", "bin/dash_modules.py",
                            "bin/dash_http.py", "bin/neon_crypto.py",
                            "bin/neon_mod_runner.py", "bin/fb_native.py", "fonts/NotoSansSC-Regular.otf",
-                           "web/index.html", "web/settings.html", "web/fb.html",
+                           "web/index.html", "web/settings.html",
                            "web/assets/app.js", "web/assets/settings.js",
                            "web/assets/style.css", "web/assets/settings.css",
                            "ui/config",

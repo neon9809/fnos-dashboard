@@ -69,6 +69,8 @@ def get_payload(config: dict) -> dict:
 | `text` | str | 底部一行说明 |
 | `error` | str | 出现时整页渲染为错误态（模组内部抛异常时后端自动填充） |
 
+所有数值字段只接受**有限数字**或 `null`：NaN、Infinity、溢出或无法解析的字符串一律按未知处理，显示器上显示「--」。
+
 ### 额度窗口模组：windows schema v2（推荐）
 
 Token Plan 类模组（如 volc-plan / glm-plan / minimax-plan / kimi-plan）建议产出 `windows`

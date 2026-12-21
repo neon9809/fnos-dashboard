@@ -247,7 +247,6 @@ dependencies = [
  "color_quant",
  "jpeg-decoder",
  "num-traits",
- "png",
 ]
 
 [[package]]

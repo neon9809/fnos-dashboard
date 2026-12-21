@@ -717,11 +717,15 @@ function bindUI() {
     var f = this.files[0];
     this.value = "";
     if (!f) return;
-    if (f.size > 10 * 1024 * 1024) {
-      toast("上传失败：图片超过 10MB 上限", false);
+    var ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (ext !== "jpg" && ext !== "jpeg") {
+      toast("上传失败：仅支持 JPG 格式图片", false);
       return;
     }
-    var ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (f.size > 2 * 1024 * 1024) {
+      toast("上传失败：图片超过 2MB 上限", false);
+      return;
+    }
     f.arrayBuffer().then(function (buf) {
       return api("POST", "api/photos/upload?ext=" + encodeURIComponent(ext),
                  new Uint8Array(buf), true);

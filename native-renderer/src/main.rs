@@ -1,6 +1,8 @@
 //! One JSON object per line, u32 little-endian length + opaque BGRA bytes.
 //! Zero signals a rejected request. With partial=true a shorter response is
 //! a whole number of leading screen rows (the clock changed on its own).
+//! rotate=90/180/270 returns the canvas turned for a display mounted sideways;
+//! such requests are always answered with a whole frame.
 mod dashboard;
 mod layout;
 mod media;
@@ -28,12 +30,22 @@ fn dimensions(v: &Value) -> Result<(u32, u32), String> {
     Ok((w as u32, h as u32))
 }
 
+fn rotation(v: &Value) -> u32 {
+    match v["rotate"].as_u64() {
+        Some(90) => 90,
+        Some(180) => 180,
+        Some(270) => 270,
+        _ => 0,
+    }
+}
+
 fn render<'a>(
     v: &Value,
-    painter: &mut Painter,
+    painter: &'a mut Painter,
     state: &'a mut Option<Frame>,
 ) -> Result<&'a [u8], String> {
     let (w, h) = dimensions(v)?;
+    let rotate = rotation(v);
     let page = dashboard::page(v, w, h);
     let previous = state
         .take()
@@ -53,12 +65,17 @@ fn render<'a>(
             (pixels, layout, false)
         }
     };
-    let size = painter.frame(&mut pixels, &page, &layout, header_only);
+    // The header is a side column or the bottom rows once turned, so a rotated
+    // display always receives the complete frame.
+    let size = painter.frame(&mut pixels, &page, &layout, header_only && rotate == 0);
     let current = state.insert(Frame {
         page,
         layout,
         pixels,
     });
+    if rotate != 0 {
+        return Ok(&*painter.rotate(&current.pixels, rotate));
+    }
     let bytes = current.pixels.data();
     Ok(if v["partial"] == true {
         &bytes[..size]
@@ -100,6 +117,7 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::Path;
 
     fn check(l: &LayoutBox) {
         let a = l.area;
@@ -194,5 +212,67 @@ mod tests {
         for (w, h) in [(0_u64, 600), (800, 0), (4_294_968_096, 600), (4096, 4096)] {
             assert!(dimensions(&json!({"width":w,"height":h})).is_err());
         }
+    }
+
+    #[test]
+    fn rotation_keeps_every_pixel_in_its_place() {
+        // A 3x2 canvas whose pixels carry their index in the red channel.
+        let mut canvas = Pixmap::new(3, 2).unwrap();
+        for i in 0..6usize {
+            canvas.data_mut()[i * 4..i * 4 + 4].copy_from_slice(&[i as u8, 0, 0, 255]);
+        }
+        let font = Path::new("../app/fonts/NotoSansSC-Regular.otf");
+        let mut painter = Painter::new(font).unwrap();
+        let first = |b: &[u8]| (0..b.len() / 4).map(|i| b[i * 4]).collect::<Vec<_>>();
+        // Display (x, y) reads canvas (w - 1 - y, x), (w - 1 - x, h - 1 - y)
+        // and (y, h - 1 - x) for 90, 180 and 270 degrees.
+        assert_eq!(first(painter.rotate(&canvas, 90)), [2u8, 5, 1, 4, 0, 3]);
+        assert_eq!(first(painter.rotate(&canvas, 180)), [5u8, 4, 3, 2, 1, 0]);
+        assert_eq!(first(painter.rotate(&canvas, 270)), [3u8, 0, 4, 1, 5, 2]);
+        // Larger than one tile, both directions, odd sizes: each source pixel lands once.
+        let (w, h) = (71, 45);
+        let mut canvas = Pixmap::new(w, h).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                canvas.data_mut()[i..i + 4].copy_from_slice(&[x as u8, y as u8, 7, 255]);
+            }
+        }
+        for rotate in [90, 180, 270] {
+            let out = painter.rotate(&canvas, rotate);
+            assert_eq!(out.len(), (w * h * 4) as usize);
+            let (fw, fh) = if rotate == 180 { (w, h) } else { (h, w) };
+            for y in 0..fh {
+                for x in 0..fw {
+                    let (cx, cy) = match rotate {
+                        90 => (w - 1 - y, x),
+                        180 => (w - 1 - x, h - 1 - y),
+                        _ => (y, h - 1 - x),
+                    };
+                    let i = ((y * fw + x) * 4) as usize;
+                    assert_eq!(
+                        &out[i..i + 4],
+                        &[cx as u8, cy as u8, 7, 255],
+                        "{rotate}° at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_requests_always_answer_a_whole_frame() {
+        let font = Path::new("../app/fonts/NotoSansSC-Regular.otf");
+        let mut painter = Painter::new(font).unwrap();
+        let mut state = None;
+        let mut v = json!({"width":480,"height":600,"rotate":90,"partial":true,
+                           "status":{"cpu":{"usage":10,"cores":[1,2]}}});
+        let turned = render(&v, &mut painter, &mut state).unwrap().len();
+        assert_eq!(turned, 600 * 480 * 4);
+        v["clock"] = json!("23:59:59");
+        assert_eq!(render(&v, &mut painter, &mut state).unwrap().len(), turned);
+        v["rotate"] = json!(45);
+        let upright = render(&v, &mut painter, &mut state).unwrap().len();
+        assert!(upright < turned, "unknown angle keeps the partial path");
     }
 }

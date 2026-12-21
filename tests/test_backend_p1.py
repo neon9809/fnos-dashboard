@@ -266,22 +266,19 @@ class HttpBoundaryTest(unittest.TestCase):
     def test_photo_upload_failure_keeps_old_and_delete_failure_reports(self):
         pdir = os.path.join(self.var, "photos")
         os.makedirs(pdir)
-        old_path = os.path.join(pdir, "current.png")
+        old_path = os.path.join(pdir, "current.jpg")
+        old = b"\xff\xd8\xff" + b"OLD"
         with open(old_path, "wb") as f:
-            f.write(b"OLD")
+            f.write(old)
 
-        real_open = builtins.open
-
-        def failing_open(path, mode="r", *a, **kw):
-            if str(path).endswith("current.jpg") and "w" in mode:
-                raise OSError("disk full")
-            return real_open(path, mode, *a, **kw)
-
-        with mock.patch("builtins.open", side_effect=failing_open):
-            st, body = self._req("POST", "/api/photos/upload?ext=jpg", body=b"NEW")
+        # 新图已写入临时文件，但原子替换失败：旧图必须原样保留，临时文件清理
+        with mock.patch("os.replace", side_effect=OSError("disk full")):
+            st, body = self._req("POST", "/api/photos/upload?ext=jpg",
+                                 body=b"\xff\xd8\xffNEW")
         self.assertFalse(body.get("ok"))
         with open(old_path, "rb") as f:
-            self.assertEqual(f.read(), b"OLD")
+            self.assertEqual(f.read(), old)
+        self.assertEqual(os.listdir(pdir), ["current.jpg"])
 
         with mock.patch("os.unlink", side_effect=OSError("permission denied")):
             st, body = self._req("DELETE", "/api/photos/current")

@@ -9,7 +9,7 @@ tiny-skia = "0.11"
 cosmic-text = "0.12"
 serde_json = "1"
 resvg = { version = "0.44", default-features = false }
-image = { version = "0.24.9", default-features = false, features = ["jpeg","png","webp"] }
+image = { version = "0.24.9", default-features = false, features = ["jpeg"] }
 
 [profile.release]
 strip = true

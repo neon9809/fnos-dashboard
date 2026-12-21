@@ -176,17 +176,6 @@ class ExampleModulesOfflineTest(unittest.TestCase):
 
 
 class DecodeAndToolingTests(unittest.TestCase):
-    def test_native_bgra_rotation_matches_pillow(self):
-        if not HAS_PIL:
-            self.skipTest("Pillow not installed")
-        from PIL import Image
-        w, h = 23, 11
-        raw = bytes(i % 256 for i in range(w*h*4))
-        img = Image.frombytes("RGBA", (w,h), raw)
-        for angle in (0, 90, 180, 270):
-            self.assertEqual(fb_render.rotate_bgra(raw, w, h, angle),
-                             img.rotate(angle, expand=True).tobytes())
-
     def test_sign_rejects_wrong_length_key_and_verify_rejects_bad_key(self):
         with self.assertRaises(ValueError):
             neon_crypto.sign(b"short", b"msg")
@@ -238,19 +227,6 @@ class DecodeAndToolingTests(unittest.TestCase):
                            capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertGreater(int(r.stdout.strip()), 1000)
-
-
-class FrontendLogicTests(unittest.TestCase):
-    def test_node_frontend_logic(self):
-        js = os.path.join(ROOT, "tests", "test_fb_frontend.js")
-        if not os.path.isfile(js):
-            self.skipTest("frontend js test missing")
-        env = dict(os.environ)
-        env.pop("PYTHONPATH", None)
-        r = subprocess.run(["node", js, os.path.join(ROOT, "app", "web", "fb.html")],
-                           capture_output=True, text=True, env=env, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("ALL_OK", r.stdout)
 
 
 if __name__ == "__main__":

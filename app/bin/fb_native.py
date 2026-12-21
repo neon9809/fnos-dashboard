@@ -1,5 +1,6 @@
 """Persistent Rust renderer. Only the Python parent writes the framebuffer."""
 import json
+import math
 import os
 import select
 import struct
@@ -7,7 +8,7 @@ import subprocess
 import time
 
 
-# Match fb.html panel / panel2 exactly, including the light themes.
+# Match the panel / panel2 colors of the web style.css, including the light themes.
 PANELS = {
     "midnight": ("#0f1b30", "#12203a"),
     "graphite": ("#171b22", "#1c2028"),
@@ -50,6 +51,17 @@ def _transfer(fd, view, reading, deadline):
         view = view[n:]
 
 
+def _known(value):
+    """NaN and Infinity are not JSON; the renderer shows them as unknown (None)."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _known(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_known(v) for v in value]
+    return value
+
+
 class NativeDriver:
     """JSON lines in, u32 little-endian byte count + BGRA rows out.
 
@@ -72,8 +84,9 @@ class NativeDriver:
     def render(self, req, partial=False):
         w, h = req["width"], req["height"]
         partial = partial and self.size == (w, h)
-        payload = (json.dumps(dict(req, partial=partial), ensure_ascii=False,
-                              allow_nan=False, separators=(",", ":")) + "\n").encode()
+        payload = (json.dumps(_known(dict(req, partial=partial)), ensure_ascii=False,
+                              allow_nan=False, separators=(",", ":")) + "\n") \
+            .encode("utf-8", "replace")
         deadline = time.monotonic() + self.timeout
         _transfer(self.p.stdin.fileno(), memoryview(payload), False, deadline)
         header = bytearray(4)
@@ -113,8 +126,11 @@ def native_binary(machine=None):
 
 
 def photo_version(directory):
-    """Only trusted current.* names are accepted by the renderer."""
-    for ext in ("jpeg", "jpg", "png", "webp"):
+    """Only the JPEG published by the backend is accepted by the renderer.
+
+    Uploads are capped lower, but a JPEG left by an older version still shows.
+    """
+    for ext in ("jpg", "jpeg"):
         path = os.path.join(directory, "current." + ext)
         try:
             stat = os.stat(path, follow_symlinks=False)

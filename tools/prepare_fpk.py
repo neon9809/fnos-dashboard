@@ -32,6 +32,11 @@ def install_renderer(stage, arch):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.copy2(source, dest)
     os.chmod(dest, 0o755)
+    # License notices for the crates linked into the static binaries travel with them.
+    notices = os.path.join(ROOT, "native-renderer", "THIRD-PARTY-NOTICES.md")
+    if os.path.isfile(notices):
+        shutil.copy2(notices, os.path.join(stage, "app", "bin", "native",
+                                           "THIRD-PARTY-NOTICES.txt"))
 
 
 def main():

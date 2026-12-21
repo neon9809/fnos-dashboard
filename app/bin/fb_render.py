@@ -143,25 +143,6 @@ class Fetcher(threading.Thread):
             time.sleep(max(1, min(60, delay)))
 
 
-def rotate_bgra(buf, w, h, rotate):
-    """画布尺寸 buf(w*h*4) → fb 方向帧。rotate 90/270 时画布为转置尺寸。"""
-    if not rotate:
-        return bytes(buf)
-    px = memoryview(buf).cast("I")
-    out = bytearray()
-    if rotate == 90:
-        for dy in range(w):
-            out += px[w - 1 - dy::w].tobytes()
-    elif rotate == 180:
-        for dy in range(h):
-            base = (h - 1 - dy) * w
-            out += px[base:base + w][::-1].tobytes()
-    else:
-        for dy in range(w):
-            out += px[dy::w][::-1].tobytes()
-    return bytes(out)
-
-
 def write_boot_state_file(var_dir, boot_state):
     """Publish a complete status record to the API in one atomic rename."""
     target = os.path.join(var_dir, "boot_state.json")
@@ -232,9 +213,10 @@ def native_loop(fb, fetcher, var_dir, photos):
                 page = slides.select(pages, cfg.get("rotate_seconds", 15), start)
                 req = fb_native.request(w, h, stats, cfg, PALETTES, offline)
                 req["page"] = page
+                # Rust turns the canvas for a sideways-mounted display; such
+                # frames are always complete, so partial updates stay upright-only.
+                req["rotate"] = rotate
                 pixels = driver.render(req, partial=not rotate)
-                if rotate:
-                    pixels = rotate_bgra(pixels, w, h, rotate)
                 fb.blit(pixels)
                 current_page = (page["index"], page["kind"], len(pages))
                 if first or current_page != last_page or start - last_report >= 5:

@@ -3,6 +3,7 @@ import os
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -79,33 +80,66 @@ class NativeSettings(unittest.TestCase):
                 self.assertIsNotNone(driver.p.poll())
 
 
+def _rotate_reference(buf, w, h, rotate):
+    """Pixel mapping of the former fb_render.rotate_bgra (90° counter-clockwise)."""
+    px = memoryview(buf).cast("I")
+    out = bytearray()
+    if rotate == 90:
+        for dy in range(w):
+            out += px[w - 1 - dy::w].tobytes()
+    elif rotate == 180:
+        for dy in range(h):
+            base = (h - 1 - dy) * w
+            out += px[base:base + w][::-1].tobytes()
+    else:
+        for dy in range(w):
+            out += px[dy::w][::-1].tobytes()
+    return bytes(out)
+
+
 @unittest.skipUnless(BINARY.is_file(), "build native-renderer with cargo build --release")
 class NativePixels(unittest.TestCase):
     def setUp(self):
         self.driver = fb_native.NativeDriver(BINARY, fb_render._BUNDLED_FONT, timeout=30)
         self.addCleanup(self.driver.close)
 
-    def test_photo_formats_and_replacement(self):
+    def test_photo_jpeg_only_and_replacement(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as directory:
             driver = fb_native.NativeDriver(BINARY, fb_render._BUNDLED_FONT,
                                             timeout=30, photos=directory)
             try:
                 req = fb_native.request(480, 320, {}, {}, fb_render.PALETTES)
-                for ext in ("jpg", "png", "webp"):
-                    path = Path(directory) / ("current." + ext)
-                    img = Image.new("RGB", (160, 40), (25, 105, 195))
-                    img.paste((200, 20, 20), (0,0,30,40))
-                    img.save(path)
-                    req["page"] = {"kind": "album", "photo": fb_native.photo_version(directory)}
-                    out = driver.render(req, partial=True)
-                    for x in [25,240,455]:
-                        idx = (160*480+x)*4
-                        self.assertLess(max(abs(a-b) for a,b in zip(
-                            out[idx:idx+4],(195,105,25,255))),5)
-                    path.unlink()
-                path.write_bytes(b"invalid")
+                path = Path(directory) / "current.jpg"
+                img = Image.new("RGB", (160, 40), (25, 105, 195))
+                img.paste((200, 20, 20), (0,0,30,40))
+                img.save(path, "JPEG", quality=95)
+                req["page"] = {"kind": "album", "photo": fb_native.photo_version(directory)}
+                self.assertTrue(req["page"]["photo"].startswith("jpg:"))
+                out = driver.render(req, partial=True)
+                for x in [25,240,455]:       # JPEG is lossy: allow a small deviation
+                    idx = (160*480+x)*4
+                    self.assertLess(max(abs(a-b) for a,b in zip(
+                        out[idx:idx+4],(195,105,25,255))), 12)
+                # A new JPEG under the same name is a new stamp, so it is painted again.
+                first = req["page"]["photo"]
+                time.sleep(0.01)
+                Image.new("RGB", (160, 40), (10, 200, 10)).save(path, "JPEG", quality=95)
+                self.assertNotEqual(fb_native.photo_version(directory), first)
+                # PNG and WebP are not album formats any more: never published, no page.
+                path.unlink()
+                for ext in ("png", "webp"):
+                    Image.new("RGB", (160, 40), (25, 105, 195)).save(
+                        Path(directory) / ("current." + ext))
+                    self.assertFalse(fb_native.photo_version(directory))
+                    self.assertFalse(any(p["kind"] == "album" for p in fb_native.build_pages(
+                        {}, "both", fb_native.photo_version(directory))))
+                for ext in ("png", "webp"):
+                    (Path(directory) / ("current." + ext)).unlink()
+                # Damaged JPEG bytes under the right name: the page still renders.
+                path.write_bytes(b"\xff\xd8\xffinvalid")
                 req["page"]["photo"] = fb_native.photo_version(directory)
+                self.assertTrue(req["page"]["photo"])
                 self.assertEqual(len(driver.render(req)), 480*320*4)
                 path.unlink()
                 self.assertFalse(fb_native.photo_version(directory))
@@ -113,6 +147,57 @@ class NativePixels(unittest.TestCase):
                 self.assertEqual(len(driver.render(req)), 480*320*4)
             finally:
                 driver.close()
+
+    def test_non_finite_numbers_render_as_unknown(self):
+        req = fb_native.request(480, 320, native_preview.example(), {}, fb_render.PALETTES)
+        self.assertGreater(len(self.driver.render(req)), 0)
+        req["status"]["cpu"]["usage"] = float("nan")
+        req["status"]["memory"]["usage"] = float("inf")
+        req["page"] = {"kind": "legacy", "payload": {"title": "m", "windows": [
+            {"label": "x", "pct": float("nan"), "remain_s": float("-inf"), "span_s": 3600}]}}
+        frame = self.driver.render(req)
+        # The same request with the unknown marker (None) must paint identical pixels.
+        unknown = fb_native.request(480, 320, native_preview.example(), {}, fb_render.PALETTES)
+        unknown["status"]["cpu"]["usage"] = None
+        unknown["status"]["memory"]["usage"] = None
+        unknown["page"] = {"kind": "legacy", "payload": {"title": "m", "windows": [
+            {"label": "x", "pct": None, "remain_s": None, "span_s": 3600}]}}
+        self.assertEqual(bytes(frame), bytes(self.driver.render(unknown)))
+
+    def test_module_numbers_out_of_range_are_unknown(self):
+        import dash_modules
+        for bad in (float("nan"), float("inf"), float("-inf"), "nan", "Infinity", 10 ** 400):
+            self.assertIsNone(dash_modules._num_or_none(bad), bad)
+            self.assertIsNone(dash_modules._int_or_none(bad), bad)
+        self.assertEqual(dash_modules._num_or_none("12.5"), 12.5)
+        self.assertEqual(dash_modules._num_or_none(0), 0.0)
+        out = dash_modules.normalize_ext_payload({"windows": [
+            {"label": "w", "pct": float("nan"), "remain_s": float("inf"), "span_s": 3600}]}, "m")
+        self.assertEqual(out["windows"][0]["pct"], None)
+        self.assertEqual(out["windows"][0]["remain_s"], None)
+        self.assertEqual(out["windows"][0]["span_s"], 3600)
+
+    def test_rotation_moved_to_rust_keeps_the_former_mapping(self):
+        from PIL import Image
+        w, h = 23, 11
+        raw = bytes(i % 256 for i in range(w * h * 4))
+        img = Image.frombytes("RGBA", (w, h), raw)
+        for angle in (90, 180, 270):      # the reference itself agrees with Pillow
+            self.assertEqual(_rotate_reference(raw, w, h, angle),
+                             img.rotate(angle, expand=True).tobytes())
+        req = fb_native.request(640, 480, native_preview.example(), {}, fb_render.PALETTES,
+                                clock="07:07:07")
+        upright = bytes(self.driver.render(req))
+        turned = self.driver.render(dict(req, rotate=180, partial=True))
+        self.assertEqual(len(turned), len(upright))
+        self.assertEqual(bytes(turned), _rotate_reference(upright, 640, 480, 180))
+        portrait = fb_native.request(480, 640, native_preview.example(), {}, fb_render.PALETTES,
+                                     clock="07:07:07")
+        canvas = bytes(self.driver.render(portrait))
+        for angle in (90, 270):
+            turned = self.driver.render(dict(portrait, rotate=angle, partial=True))
+            self.assertEqual(len(turned), 640 * 480 * 4)
+            self.assertEqual(bytes(turned), _rotate_reference(canvas, 480, 640, angle))
 
     def test_clock_only_matches_full_frame(self):
         req = fb_native.request(800, 600, native_preview.example(15), {}, fb_render.PALETTES,

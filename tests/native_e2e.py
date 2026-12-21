@@ -196,8 +196,8 @@ def run(tmp, app, binary, output, weather, qemu=None):
         assert ready("native") == last
         print("PASS native worker recovery", flush=True)
         photo = io.BytesIO()
-        Image.new("RGB", (100, 47), (24, 128, 181)).save(photo, "PNG")
-        with urllib.request.urlopen(base + "photos/upload?ext=png", photo.getvalue(), timeout=10) as r:
+        Image.new("RGB", (400, 188), (24, 128, 181)).save(photo, "JPEG", quality=92)
+        with urllib.request.urlopen(base + "photos/upload?ext=jpg", photo.getvalue(), timeout=10) as r:
             assert json.load(r)["ok"]
         switch(modules={"calendar": True, "weather": True}, album_mode="both",
                rotate_seconds=5, ext_modules={k: {"enabled": True} for k in fixtures})
@@ -229,8 +229,10 @@ def run(tmp, app, binary, output, weather, qemu=None):
                 assert any(n > 30 and rgb in ((251, 191, 36), (255, 227, 138))
                            for n, rgb in colors), "missing weather icon"
             if page in ("plans", "album"):
-                assert img.getpixel((650,300)) == (24,128,181), page
-                assert (img.getpixel((160,300)) == (24,128,181)) == (page == "album")
+                def photo_blue(xy):   # JPEG is lossy, so compare with a tolerance
+                    return all(abs(a - b) <= 6 for a, b in zip(img.getpixel(xy), (24, 128, 181)))
+                assert photo_blue((650,300)), (page, img.getpixel((650,300)))
+                assert photo_blue((160,300)) == (page == "album"), page
             print("PASS page", page, flush=True)
         assert len(signatures) >= 5
         with urllib.request.urlopen(urllib.request.Request(base + "photos/current",
