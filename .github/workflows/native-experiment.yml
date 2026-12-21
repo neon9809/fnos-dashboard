@@ -1,0 +1,43 @@
+name: Native renderer experiment
+on:
+  push:
+    branches: [experimental/native-renderer]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test renderer
+        working-directory: native-renderer
+        run: |
+          cargo test
+          cargo build --release
+          ls -lh target/release/fnos-native-renderer
+      - name: Test dashboard
+        run: |
+          python3 -m pip install pillow
+          python3 -m unittest discover -s tests -v
+          node tests/test_fb_frontend.js
+          node tests/test_settings_draft.js
+      - name: Render samples
+        if: hashFiles('tools/native_preview.py') != ''
+        run: python3 tools/native_preview.py --output dist/previews
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-preview
+          path: |
+            native-renderer/Cargo.lock
+            native-renderer/target/release/fnos-native-renderer
+            dist/previews/
+          retention-days: 14
