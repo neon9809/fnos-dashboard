@@ -59,7 +59,7 @@ def build_app_tgz(root, mtime):
                     arcname = rel.replace(os.sep, "/")
                     # 入口脚本（cmd 由外层处理；app 内 .sh 与 bin/*.py）带执行权限
                     is_exec = fn.endswith(".sh") or (
-                        arcname.startswith("bin/") and fn.endswith(".py"))
+                        arcname.startswith("bin/") and (fn.endswith(".py") or fn == "fnos-native-renderer"))
                     add_file(tar, full, arcname, mtime, executable=is_exec)
     # 安装器要求 app.tgz 是 gzip 压缩的 tar；mtime=0 保证产物可复现
     return gzip.compress(buf.getvalue(), mtime=0)

@@ -1,12 +1,9 @@
 #!/bin/bash
-# fnOS 状态监视 —— 构建与打包脚本（x86_64 / arm64 分别出包）
-#
-# 用法：
-#   ./build.sh --arch x86          # 生成 x86_64 包（内置 obscura-x86_64-linux.tar.gz）
-#   ./build.sh --arch arm          # 生成 arm64 包（内置 obscura-aarch64-linux.tar.gz）
-#   ./build.sh --arch x86 --nosign # 仅本地调试，产出未签名包
-#   ./build.sh --prepare           # 只准备图标/模组/权限，不下载内核、不生成 .fpk
-#
+# fnOS 原生显示器构建。默认生成含两份静态渲染器的本地测试包。
+#   ./build.sh --arch all --nosign  # 双架构，供本地安装测试
+#   ./build.sh --arch x86           # AMD64
+#   ./build.sh --arch arm           # ARM64
+#   ./build.sh --prepare            # 准备图标、模组和权限
 # 签名：
 #   1) 开发者证书（FPK 包签名，上架必须）二选一：
 #        fnpack cert import -key ./developer.key -crt ./developer.crt   # 导入一次
@@ -23,15 +20,14 @@ find app config cmd tools neon-dash -name '__pycache__' -type d -prune -exec rm 
 find app config cmd tools neon-dash -name '*.pyc' -delete 2>/dev/null || true
 
 PREPARE_ONLY=0
-SIMULATE_ARCH=""
-ARCH_ARG="auto"
+ARCH_ARG="all"
 NOSIGN=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --prepare|--prepare-only) PREPARE_ONLY=1 ;;
         --arch)
             shift
-            [ $# -gt 0 ] || { echo "--arch 需要参数（x86 / arm）" >&2; exit 2; }
+            [ $# -gt 0 ] || { echo "--arch 需要参数（all / x86 / arm）" >&2; exit 2; }
             ARCH_ARG="$1" ;;
         --arch=*) ARCH_ARG="${1#--arch=}" ;;
         --nosign) NOSIGN=1 ;;
@@ -59,16 +55,17 @@ for d in neon-dash/example/*/; do
 done
 
 echo "[3/4] 设置脚本执行权限..."
-chmod +x build.sh cmd/* app/bin/*.py tools/*.py
+chmod +x build.sh cmd/* app/bin/*.py
 if [ "$PREPARE_ONLY" = "1" ]; then
-    echo "[4/4] --prepare 模式：仅准备文件，未下载内核、未生成 .fpk。"
+    echo "[4/4] --prepare 模式：仅准备文件，未编译渲染器、未生成 .fpk。"
     exit 0
 fi
 
 case "$(echo "$ARCH_ARG" | tr '[:upper:]' '[:lower:]')" in
+    all) ARCH_KEY="all" ;;
     auto|x86|x86_64|amd64|x64) ARCH_KEY="x86_64" ;;
     arm|arm64|aarch64) ARCH_KEY="aarch64" ;;
-    *) echo "不支持的架构：$ARCH_ARG（可选 x86 / arm）" >&2; exit 2 ;;
+    *) echo "不支持的架构：$ARCH_ARG（可选 all / x86 / arm）" >&2; exit 2 ;;
 esac
 if [ "$ARCH_ARG" = "auto" ]; then
     M="$(uname -m | tr '[:upper:]' '[:lower:]')"
@@ -80,9 +77,23 @@ if [ "$ARCH_ARG" = "auto" ]; then
 fi
 VER="$(grep -E '^version=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')"
 STAGE="dist/build-${ARCH_KEY}"
-if [ "$ARCH_KEY" = "aarch64" ]; then ARCH_TAG="arm64"; else ARCH_TAG="x86_64"; fi
-
-echo "[4/4] 准备 ${ARCH_KEY} 构建目录（内置 Obscura ${ARCH_KEY} 内核）..."
+ARCH_TAG="$ARCH_KEY"
+if [ "$ARCH_KEY" = "aarch64" ]; then ARCH_TAG="arm64"; fi
+targets=("$ARCH_KEY")
+if [ "$ARCH_KEY" = "all" ]; then targets=(x86_64 aarch64); fi
+echo "[4/4] 编译原生显示器程序并准备构建目录..."
+(
+    cd native-renderer
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER:-rust-lld}"
+    if [ "$(uname -m)" != "x86_64" ]; then
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER:-rust-lld}"
+    fi
+    target_args=()
+    for arch in "${targets[@]}"; do
+        target_args+=(--target "$arch-unknown-linux-musl")
+    done
+    cargo build --locked --release "${target_args[@]}" --target-dir target
+)
 python3 tools/prepare_fpk.py --arch "$ARCH_KEY" --stage "$STAGE"
 
 if ! command -v fnpack >/dev/null 2>&1; then
@@ -112,9 +123,9 @@ if [ "$NOSIGN" = "1" ]; then
     fnpack_run
 elif [ -n "${FPK_KEY:-}" ] && [ -n "${FPK_CERT:-}" ]; then
     fnpack_run
-    echo "完成：已用指定开发者证书签名，生成【已签名】.fpk（可提交上架）。"
+    echo "完成：已用指定开发者证书签名，生成【已签名】.fpk。"
 elif fnpack_run; then
-    echo "完成：使用已导入的开发者证书签名，生成【已签名】.fpk（可提交上架）。"
+    echo "完成：使用已导入的开发者证书签名，生成【已签名】.fpk。"
 else
     echo "未找到可用的开发者证书，无法生成签名包。请任选其一："
     echo "  fnpack cert import -key ./developer.key -crt ./developer.crt   # 导入一次"

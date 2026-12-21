@@ -54,15 +54,16 @@ jobs:
           fi
           echo "APP_VERSION 校验通过: $CODE_VER"
 
-      - name: 缓存 Obscura 渲染内核归档
-        uses: actions/cache@v4
-        with:
-          path: .build-cache/obscura
-          key: obscura-${{ hashFiles('obscura.lock.json') }}
+      - name: 安装双架构 Rust 目标并验证原生渲染
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          cargo test --release --locked --manifest-path native-renderer/Cargo.toml
+          cargo build --release --locked --manifest-path native-renderer/Cargo.toml
+          python3 tests/native_e2e.py
 
       - name: 语法检查
         run: |
-          python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_proc.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py tools/pack_fpk.py tools/prepare_fpk.py neon-dash/ndash.py neon-dash/preview.py
+          python3 -m py_compile app/bin/dashboard.py app/bin/dash_config.py app/bin/dash_proc.py app/bin/dash_stats.py app/bin/dash_modules.py app/bin/dash_http.py app/bin/fb_render.py app/bin/fb_native.py app/bin/neon_crypto.py app/bin/neon_mod_runner.py tools/pack_fpk.py tools/prepare_fpk.py neon-dash/ndash.py neon-dash/preview.py
           node --check app/web/assets/app.js
           node --check app/web/assets/settings.js
           for f in cmd/* build.sh; do bash -n "$f" || { echo "::error::bash -n failed: $f"; exit 1; }; done
@@ -180,8 +181,6 @@ jobs:
           import hashlib, io, json, os, re, tarfile
 
           ver = "${{ steps.build.outputs.ver }}"
-          with open("obscura.lock.json", encoding="utf-8") as f:
-              lock = json.load(f)
           # 自研 pack_fpk 兼容 checksum 行；fnpack 使用 META-INF/
           appname = "com.fnos.dashboard"
           for label, arch in (("x86_64", "x86_64"), ("arm64", "aarch64")):
@@ -212,7 +211,7 @@ jobs:
                            "bin/dash_config.py", "bin/dash_proc.py",
                            "bin/dash_stats.py", "bin/dash_modules.py",
                            "bin/dash_http.py", "bin/neon_crypto.py",
-                           "bin/neon_mod_runner.py",
+                           "bin/neon_mod_runner.py", "bin/fb_native.py", "fonts/NotoSansSC-Regular.otf",
                            "web/index.html", "web/settings.html", "web/fb.html",
                            "web/assets/app.js", "web/assets/settings.js",
                            "web/assets/style.css", "web/assets/settings.css",
@@ -223,25 +222,17 @@ jobs:
                   assert must in inner_names, "%s app.tgz 缺少: %s" % (fpk, must)
               assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo"))
                              for n in inner_names), "%s 夹带字节码缓存" % fpk
-              spec = lock["arch"][arch]
-              meta = json.loads(inner.extractfile("obscura/build.json").read().decode())
-              assert meta.get("version") == lock["version"], meta
-              assert meta.get("arch") == arch, meta
-              assert meta.get("archive") == spec["asset"], meta
-              assert meta.get("sha256") == spec["sha256"], meta
-              arc_name = "obscura/" + spec["asset"]
-              assert arc_name in inner_names, "%s 缺少内置内核归档 %s" % (fpk, arc_name)
-              arc_data = inner.extractfile(arc_name).read()
-              assert hashlib.sha256(arc_data).hexdigest() == spec["sha256"], "%s 内核归档摘要不符" % fpk
-              assert "obscura/LICENSE" in inner_names, "%s 缺少 Obscura LICENSE" % fpk
+              assert not any("obscura" in n.lower() for n in inner_names)
+              binary = "bin/native/" + arch + "/fnos-native-renderer"
+              assert inner.getmember(binary).mode & 0o111
+              header = inner.extractfile(binary).read(20)
+              assert int.from_bytes(header[18:20], "little") == {"x86_64": 62, "aarch64": 183}[arch]
               for name in ("volc-plan", "glm-plan", "minimax-plan", "kimi-plan"):
                   import zipfile
                   with zipfile.ZipFile(io.BytesIO(inner.extractfile(
                           "bin/%s.neon-dash" % name).read())) as mz:
                       assert "manifest.json" in mz.namelist(), name
-              print("OK %s: %s platform=%s, obscura=%s, 内核 %.1f MB, app.tgz %d 文件"
-                    % (label, fpk, want_platform, arch, len(arc_data) / 1048576.0,
-                       len(inner_names)))
+              print("OK", fpk, want_platform, binary)
           PY
 
       - name: 生成校验和

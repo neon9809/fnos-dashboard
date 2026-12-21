@@ -2,22 +2,15 @@
 # -*- coding: utf-8 -*-
 """neon-dash 模组开发预览器 —— 在本地实时模拟显示器渲染效果（无需真机）。
 
-与 fb_render.py 共用同一套 Renderer/画布/主题代码，用于快速调试模组输出；
-注意预览按单页 page_ext 绘制，真机按 windows/layout 拼半卡且由 HTML 页面排版，
-预览画面不能替代实体屏截图验收。
-
-用法：
-  python3 neon-dash/preview.py            # http://127.0.0.1:8188
-  可选 --port / --api（fnOS 后端地址，填了则系统页用实机数据）
-
-需要 PIL（pip3 install --user pillow）。
+使用与实机相同的排版、字体和原生程序。先在仓库根目录执行
+  cargo build --locked --release --manifest-path native-renderer/Cargo.toml
+  python3 neon-dash/preview.py
+打开 http://127.0.0.1:8188 调试本地可信模组。
 """
 
 import argparse
 import base64
-import datetime
 import importlib.util
-import io
 import json
 import os
 import sys
@@ -26,15 +19,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "app", "bin"))
-import fb_render as fr  # noqa: E402  复用渲染器与主题
+import dash_http
+import dash_modules
+import fb_render
+import fb_native
 
 W, H = 1280, 800
-
-try:
-    from PIL import Image  # noqa
-    HAS_PIL = True
-except ImportError:
-    HAS_PIL = False
+BINARY = os.environ.get("NATIVE_TEST_BINARY") or os.path.join(
+    HERE, "..", "native-renderer", "target", "release", "fnos-native-renderer")
 
 # ---------------- 演示数据（与 fnOS 实机结构一致） ----------------
 GB = 2 ** 30
@@ -71,23 +63,6 @@ DEMO_STATS = {
         {"label": "acpitz", "chip": "acpitz", "celsius": 27.8},
     ], "cpu_temp": 41.0},
 }
-
-
-def _calendar_payload():
-    import calendar as _cal
-    today = datetime.date.today()
-    first_wd, days = _cal.monthrange(today.year, today.month)
-    weeks, week = [], [None] * first_wd
-    for d in range(1, days + 1):
-        week.append({"d": d, "today": d == today.day})
-        if len(week) == 7:
-            weeks.append(week)
-            week = []
-    if week:
-        weeks.append(week + [None] * (7 - len(week)))
-    wd = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[today.weekday()]
-    return {"year": today.year, "month": today.month, "day": today.day,
-            "weekday": wd, "weeks": weeks}
 
 
 DEMO_WEATHER = {
@@ -148,8 +123,6 @@ def get_payload(config: dict) -> dict:
 
 def run_code(code, config):
     """执行开发者的 get_payload 代码，返回 (payload, error)。"""
-    if not HAS_PIL:
-        return None, "本地缺少 PIL"
     path = None
     try:
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
@@ -187,72 +160,35 @@ def render_page(req):
     except (TypeError, ValueError):
         inches = 0.0
 
-    pal = {k: fr.hex_rgb(v)
-           for k, v in fr.PALETTES.get(theme, fr.PALETTES["midnight"]).items()}
     cw, ch = (H, W) if rotate in (90, 270) else (W, H)
-    canvas = fr.PilCanvas(cw, ch)
-    res_scale = min(cw / 1280.0, ch / 800.0)
-    if inches > 0:
-        ppi = (W * W + H * H) ** 0.5 / inches
-        ui = max(0.75, min(2.2, ppi / 150.0)) * max(0.8, min(1.6, res_scale))
-    else:
-        ui = max(0.6, res_scale)
-
-    canvas.begin(pal["bg"])
-    r = fr.Renderer(canvas, cw, ch, ui)
-    now = datetime.datetime.now()
-
     payload_out, err = None, ""
-    page_name = ""
-    if page == "system":
-        r.page_system_v2(pal, DEMO_STATS, {}, now)
-    elif page == "calendar":
-        r.page_calendar(_calendar_payload(), pal, False)
-        page_name = "日历"
+    modules = {}
+    if page == "calendar":
+        modules["calendar"] = dash_modules.calendar_payload()
     elif page == "weather":
-        p = req.get("payload")
-        if isinstance(p, dict) and ("hourly" in p or "current" in p
-                                    or p.get("provider")):
-            payload_out = p
-        else:
-            payload_out = dict(DEMO_WEATHER)
-        r.page_weather(payload_out, pal, False)
-        page_name = "天气预报"
-    else:  # custom：payload 或代码（Coding Plan 等官方模组已迁为扩展模组，
-            # 渲染走 page_ext，与「自定义」页一致）
+        data = req.get("payload")
+        payload_out = data if isinstance(data, dict) and data else dict(DEMO_WEATHER)
+        modules["weather"] = payload_out
+    elif page != "system":
         if req.get("code"):
-            payload_out, err = run_code(req.get("code"), req.get("config") or {})
+            payload_out, err = run_code(req["code"], req.get("config") or {})
         else:
-            payload_out = req.get("payload") \
-                if isinstance(req.get("payload"), dict) else dict(DEMO_PAYLOAD)
-        if err:
-            payload_out = {"title": "渲染错误", "error": err}
+            payload_out = req.get("payload", DEMO_PAYLOAD)
         if not isinstance(payload_out, dict):
-            payload_out = {"title": "渲染错误", "error": "payload 不是 dict"}
-        if payload_out.get("windows") and not payload_out.get("lines") \
-                and not payload_out.get("bars"):
-            # Plan 类模组（windows schema）转换为预览可绘制的行/条，贴近实机半卡内容
-            preview = dict(payload_out)
-            wins = [w for w in payload_out["windows"][:8] if isinstance(w, dict)]
-            preview["lines"] = [
-                [str(w.get("label", "")), "%s%%" % w.get("pct")
-                 if isinstance(w.get("pct"), (int, float)) else "--"]
-                for w in wins]
-            preview["bars"] = [
-                [str(w.get("label", "")), w.get("pct")]
-                for w in wins
-                if isinstance(w.get("pct"), (int, float))][:4]
-            payload_out = preview
-        r.page_ext(payload_out, pal)
-        page_name = str(payload_out.get("title") or "自定义模组")[:16]
+            payload_out = {"title": "渲染错误", "error": err or "payload 不是 dict"}
+        modules["ext"] = {"sample": payload_out}
 
-    r.header(pal, DEMO_STATS["host"]["hostname"], now, False,
-             page_name=page_name)
-    r.footer(pal, [page], 0, int(req.get("rotate_seconds", 15) or 15))
-
-    buf = io.BytesIO()
-    canvas.img.save(buf, "PNG")
-    return buf.getvalue(), payload_out, err
+    pages = fb_native.build_pages(modules, "filler", "")
+    cfg = {"theme": theme, "screen_inches": inches}
+    frame = fb_native.request(cw, ch, DEMO_STATS, cfg, fb_render.PALETTES)
+    frame["page"] = dict(pages[-1], index=len(pages), count=len(pages),
+                         remaining=int(req.get("rotate_seconds") or 15))
+    driver = fb_native.NativeDriver(BINARY, fb_render._BUNDLED_FONT)
+    try:
+        pixels = driver.render(frame)
+        return dash_http.bgra_to_png(cw, ch, pixels, cw * 4), payload_out, err
+    finally:
+        driver.close()
 
 
 # ---------------- HTTP ----------------
@@ -297,10 +233,6 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, UnicodeDecodeError):
             self._send(400, {"ok": False, "error": "无效请求"})
             return
-        if not HAS_PIL:
-            self._send(500, {"ok": False,
-                             "error": "本地缺少 PIL：pip3 install --user pillow"})
-            return
         try:
             png, payload_out, err = render_page(req)
         except Exception as e:
@@ -320,8 +252,9 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8188)
     args = ap.parse_args()
-    if not HAS_PIL:
-        print("错误：本地缺少 PIL（pip3 install --user pillow）", file=sys.stderr)
+    if not os.access(BINARY, os.X_OK):
+        print("请先编译原生渲染器。运行 cargo build --locked --release "
+              "--manifest-path native-renderer/Cargo.toml", file=sys.stderr)
         return 1
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True

@@ -1,69 +1,198 @@
-use std::io::{self, BufRead, Write};
-use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache};
-use serde_json::Value;
-use taffy::prelude::*;
-use tiny_skia::{Paint, Pixmap, Rect as PixelRect, Transform};
+//! One JSON object per line, u32 little-endian length + opaque BGRA bytes.
+//! Zero signals a rejected request. With partial=true a shorter response is
+//! a whole number of leading screen rows (the clock changed on its own).
+mod dashboard;
+mod layout;
+mod media;
+mod paint;
 
-fn rect(p: &mut Pixmap, x:f32,y:f32,w:f32,h:f32,c:[u8;4]) {
-    if let Some(r)=PixelRect::from_xywh(x,y,w,h) {
-        let mut paint=Paint::default();
-        paint.set_color_rgba8(c[0],c[1],c[2],c[3]);
-        p.fill_rect(r,&paint,Transform::identity(),None);
-    }
+use layout::{LayoutBox, Node};
+use paint::Painter;
+use serde_json::Value;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use tiny_skia::Pixmap;
+
+struct Frame {
+    page: Node,
+    layout: LayoutBox,
+    pixels: Pixmap,
 }
-fn label(p:&mut Pixmap, fonts:&mut FontSystem, cache:&mut SwashCache,
-         x:f32,y:f32,w:f32,h:f32,size:f32,s:&str) {
-    let mut b=Buffer::new(fonts,Metrics::new(size,size*1.25));
-    b.set_size(fonts,Some(w),Some(h));
-    b.set_text(fonts,s,Attrs::new(),Shaping::Advanced);
-    b.shape_until_scroll(fonts,false);
-    b.draw(fonts,cache,Color::rgb(225,235,245),|px,py,pw,ph,c|{
-        if px>=0 && py>=0 && px as f32+pw as f32<=w && py as f32+ph as f32<=h {
-            rect(p,x+px as f32,y+py as f32,pw as f32,ph as f32,[c.r(),c.g(),c.b(),c.a()]);
+
+fn dimensions(v: &Value) -> Result<(u32, u32), String> {
+    let w = v["width"].as_u64().unwrap_or(0);
+    let h = v["height"].as_u64().unwrap_or(0);
+    if !(240..=4096).contains(&w) || !(240..=4096).contains(&h) || w * h > 4096 * 2160 {
+        return Err(format!("unsupported size {w}x{h}"));
+    }
+    Ok((w as u32, h as u32))
+}
+
+fn render<'a>(
+    v: &Value,
+    painter: &mut Painter,
+    state: &'a mut Option<Frame>,
+) -> Result<&'a [u8], String> {
+    let (w, h) = dimensions(v)?;
+    let page = dashboard::page(v, w, h);
+    let previous = state
+        .take()
+        .filter(|s| s.pixels.width() == w && s.pixels.height() == h);
+    let (mut pixels, layout, header_only) = match previous {
+        Some(old) if page.same_layout(&old.page) => {
+            let partial =
+                old.page.background == page.background && old.page.children[1] == page.children[1];
+            (old.pixels, old.layout, partial)
         }
+        other => {
+            let layout = page.layout(w, h).map_err(|e| e.to_string())?;
+            let pixels = match other {
+                Some(old) => old.pixels,
+                None => Pixmap::new(w, h).ok_or("pixel allocation failed")?,
+            };
+            (pixels, layout, false)
+        }
+    };
+    let size = painter.frame(&mut pixels, &page, &layout, header_only);
+    let current = state.insert(Frame {
+        page,
+        layout,
+        pixels,
     });
+    let bytes = current.pixels.data();
+    Ok(if v["partial"] == true {
+        &bytes[..size]
+    } else {
+        bytes
+    })
 }
-fn render(v:&Value,fonts:&mut FontSystem,cache:&mut SwashCache)->Result<Pixmap,String>{
-    let w=v["width"].as_u64().unwrap_or(0) as u32;
-    let h=v["height"].as_u64().unwrap_or(0) as u32;
-    if !(160..=4096).contains(&w)||!(120..=4096).contains(&h){return Err("invalid dimensions".into());}
-    let st=&v["status"];
-    let mut p=Pixmap::new(w,h).ok_or("allocation failed")?;
-    p.fill(tiny_skia::Color::from_rgba8(12,20,32,255));
-    let mut tree:TaffyTree<()> = TaffyTree::new();
-    let gap=(w.min(h) as f32*0.018).max(4.);
-    let mut nodes=Vec::new();
-    for _ in 0..5 {
-        nodes.push(tree.new_leaf(Style{flex_grow:1.,flex_basis:Dimension::Length(0.),min_size:Size{width:Dimension::Length(0.),height:Dimension::Length(0.)},..Default::default()}).unwrap());
-    }
-    let row=|tree:&mut TaffyTree<()>, children:&[NodeId]|tree.new_with_children(Style{display:Display::Flex,flex_grow:1.,flex_basis:Dimension::Length(0.),gap:Size{width:LengthPercentage::Length(gap),height:LengthPercentage::Length(gap)},..Default::default()},children).unwrap();
-    let a=row(&mut tree,&nodes[..2]); let b=row(&mut tree,&nodes[2..]);
-    let root=tree.new_with_children(Style{display:Display::Flex,flex_direction:FlexDirection::Column,size:Size{width:Dimension::Length(w as f32),height:Dimension::Length(h as f32)},padding:taffy::geometry::Rect{left:LengthPercentage::Length(gap),right:LengthPercentage::Length(gap),top:LengthPercentage::Length(gap),bottom:LengthPercentage::Length(gap)},gap:Size{width:LengthPercentage::Length(gap),height:LengthPercentage::Length(gap)},..Default::default()},&[a,b]).unwrap();
-    tree.compute_layout(root,Size{width:AvailableSpace::Definite(w as f32),height:AvailableSpace::Definite(h as f32)}).map_err(|e|format!("{e:?}"))?;
-    let usage=|key:&str|st[key]["usage"].as_f64().filter(|x|x.is_finite()).map(|x|format!("{x:.0}%")).unwrap_or("--".into());
-    let cards=[("CPU",usage("cpu")),("内存",usage("memory")),("网络",format!("{} 接口",st["net"]["ifaces"].as_array().map_or(0,|a|a.len()))),("温度",format!("{} 传感器",st["temps"]["sensors"].as_array().map_or(0,|a|a.len()))),("磁盘",format!("{} 卷",st["disks"].as_array().map_or(0,|a|a.len())))];
-    for (i,node) in nodes.iter().enumerate(){
-        let l=tree.layout(*node).unwrap(); let parent=tree.layout(if i<2{a}else{b}).unwrap();
-        let x=l.location.x+parent.location.x;let y=l.location.y+parent.location.y;
-        let cw=l.size.width;let ch=l.size.height;
-        rect(&mut p,x,y,cw,ch,[27,42,60,255]);
-        let pad=gap.min(cw/8.);let fs=(cw/9.).min(ch/5.).min(28.).max(8.);
-        label(&mut p,fonts,cache,x+pad,y+pad,cw-2.*pad,ch/3.,fs,cards[i].0);
-        label(&mut p,fonts,cache,x+pad,y+ch*0.38,cw-2.*pad,ch*0.5,fs*1.3,&cards[i].1);
-    }
-    Ok(p)
-}
-fn main()->io::Result<()> {
-    let mut fonts=FontSystem::new();let mut cache=SwashCache::new();
-    let mut out=io::stdout().lock();
-    for line in io::stdin().lock().lines(){
-        let line=line?;
-        let frame=serde_json::from_str::<Value>(&line).map_err(|e|e.to_string()).and_then(|v|render(&v,&mut fonts,&mut cache));
-        match frame {
-            Ok(p)=>{let mut bytes=p.data().to_vec();for px in bytes.chunks_exact_mut(4){px.swap(0,2);}out.write_all(&(bytes.len() as u32).to_le_bytes())?;out.write_all(&bytes)?;}
-            Err(e)=>{eprintln!("{e}");out.write_all(&0u32.to_le_bytes())?;}
+
+fn main() -> io::Result<()> {
+    let path = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("app/fonts/NotoSansSC-Regular.otf"));
+    let mut painter = Painter::new(&path)?;
+    painter.photos = std::env::args_os().nth(2).unwrap_or_default().into();
+    let mut state = None;
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let result = serde_json::from_str::<Value>(&line)
+            .map_err(|e| e.to_string())
+            .and_then(|v| render(&v, &mut painter, &mut state));
+        match result {
+            Ok(frame) => {
+                out.write_all(&(frame.len() as u32).to_le_bytes())?;
+                out.write_all(frame)?;
+            }
+            Err(e) => {
+                eprintln!("[native] {e}");
+                out.write_all(&0u32.to_le_bytes())?;
+            }
         }
         out.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn check(l: &LayoutBox) {
+        let a = l.area;
+        assert!(a.w > 0 && a.h > 0, "collapsed {a:?}");
+        for (i, c) in l.children.iter().enumerate() {
+            let b = c.area;
+            assert!(
+                b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h,
+                "outside parent {a:?}: {b:?}"
+            );
+            for s in &l.children[..i] {
+                let d = s.area;
+                assert!(
+                    b.x + b.w <= d.x || d.x + d.w <= b.x || b.y + b.h <= d.y || d.y + d.h <= b.y,
+                    "overlap {b:?} and {d:?}"
+                );
+            }
+            check(c);
+        }
+    }
+
+    #[test]
+    fn check_every_sibling_and_parent() {
+        for (w, h) in [
+            (320, 240),
+            (480, 800),
+            (800, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 800),
+            (1920, 1080),
+            (1080, 1920),
+            (1400, 1000),
+            (1399, 1000),
+            (3840, 2160),
+        ] {
+            for count in [0, 1, 2, 3, 4, 6, 7, 9, 10, 12, 15] {
+                let v = json!({"status":{
+                    "cpu":{"usage":13,"cores":[99.8,75.3,1,2,3,4,5,6]},
+                    "temps":{"sensors":vec![json!({"label":"极长的传感器名称","celsius":88});count]},
+                    "disks":vec![json!({"mount":"/vol1","usage":93});count]
+                }});
+                check(&dashboard::page(&v, w, h).layout(w, h).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn layout_reusable_only_when_geometry_unchanged() {
+        let mut v = json!({"status":{"cpu":{"cores":[1,2,3,4]},"disks":[{"usage":5}]}});
+        let page = dashboard::page(&v, 800, 600);
+        v["status"]["cpu"]["cores"][0] = json!(97.);
+        assert!(page.same_layout(&dashboard::page(&v, 800, 600)));
+        v["status"]["disks"] = json!([]);
+        assert!(!page.same_layout(&dashboard::page(&v, 800, 600)));
+    }
+
+    #[test]
+    fn all_module_layouts_stay_inside_their_cells() {
+        let today = json!({"d":1,"today":true});
+        let calendar = json!({"weeks":vec![vec![today;7];6]});
+        let weather = json!({"current":{"temp":25},"hourly":vec![json!({"temp":22});6],
+            "daily":vec![json!({"min":0,"max":30});5],"indices":vec![json!({"name":"天气"});4]});
+        let plan = json!({"windows":vec![json!({"pct":0,"label":"用量","span_s":123,"remain_s":0,"used":"0"});4]});
+        let legacy = json!({"lines":vec![json!(["标题","值"]);8],"bars":vec![json!(["使用率",50]);4],"text":"摘要"});
+        for page in [
+            json!({"kind":"calwx","calendar":calendar,"weather":weather}),
+            json!({"kind":"calwx","calendar":calendar}),
+            json!({"kind":"calwx","weather":weather}),
+            json!({"kind":"plans","list":[plan,plan]}),
+            json!({"kind":"plans","list":[plan],"photo":"jpg:0"}),
+            json!({"kind":"legacy","payload":legacy}),
+            json!({"kind":"album","photo":"png:0"}),
+        ] {
+            let v = json!({"page":page,"inches":7});
+            for (w, h) in [
+                (320, 240),
+                (480, 800),
+                (800, 480),
+                (800, 600),
+                (1280, 800),
+                (1080, 1920),
+                (3840, 2160),
+            ] {
+                check(&dashboard::page(&v, w, h).layout(w, h).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn dimensions_checked_before_narrowing() {
+        for (w, h) in [(0_u64, 600), (800, 0), (4_294_968_096, 600), (4096, 4096)] {
+            assert!(dimensions(&json!({"width":w,"height":h})).is_err());
+        }
+    }
 }

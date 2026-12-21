@@ -29,8 +29,6 @@ for name, script in (("fb", fb_bin), ("app", app_bin)):
             if pids:
                 dash_proc.terminate_pids(pids, timeout=3.0)
             dash_proc.clear_proc_meta(var_dir, name)
-            if name == "fb":
-                dash_proc.cleanup_group(var_dir, "obscura")
     except Exception:
         pass
 PY

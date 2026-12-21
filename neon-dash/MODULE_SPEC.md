@@ -120,10 +120,11 @@ return {
 ## 6. 本地自测
 
 ```bash
-# 实时预览器：本地模拟显示器渲染（与 fb_render 同一套代码，所见即实机）
+# 先在仓库根目录编译与显示器共用的原生渲染器
+cargo build --release --locked --manifest-path native-renderer/Cargo.toml
 python3 neon-dash/preview.py          # http://127.0.0.1:8188
 #   - 「自定义模组」页支持 Payload JSON / mod.py 代码两种模式，编辑后自动重渲染
-#   - 可切主题 / 显示方向 / 屏幕尺寸（PPI），需要本地 PIL（pip3 install --user pillow）
+#   - 可切主题 / 显示方向 / 屏幕尺寸（PPI）
 
 python3 neon-dash/ndash.py pack your-module -o dist/your.neon-dash
 python3 neon-dash/ndash.py sign dist/your.neon-dash --key mykey.secret --signer you

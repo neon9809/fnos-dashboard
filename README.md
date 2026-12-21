@@ -1,27 +1,24 @@
 # neon-dashboard（状态监视）for 飞牛 fnOS
 
 为飞牛 fnOS 打造的开源系统状态监视应用：**Web 只读面板**（局域网浏览器）+ **显示器直出**
-（HDMI/VGA 帧缓冲，无需键鼠）+ **可扩展的用量模组系统**。遵循 FPK 规范打包（`appname=neon-dashboard`）。
+（HDMI/VGA 帧缓冲，无需键鼠）+ **可扩展的用量模组系统**。遵循 FPK 规范打包（`appname=com.fnos.dashboard`）。
 
-当前版本：**0.2.0**（`manifest` 的 `version` 与 `app/bin/dash_config.py` 的 `APP_VERSION` 保持一致）。
+实验分支沿用 **0.3.2**（`manifest` 的 `version` 与 `app/bin/dash_config.py` 的 `APP_VERSION` 保持一致）。
 
 ---
 
 ## 功能一览
 
 ### 显示器直出（/dev/fb0）
-- **渲染管线**：显示器页面是内置 HTML（`app/web/fb.html`），由内置无头渲染内核 **Obscura**（Rust+V8，
-  兼容 CDP，Apache-2.0）渲染并截图，直接写入帧缓冲（BGRA）。排版交给浏览器引擎，Python 不手工对位。
-- **渲染内核**：Obscura v0.2.9 随安装包按架构内置（x86_64 / arm64 分别出包，各约 70MB），
-  首次启用自动校验 SHA256 并解包到 `var/obscura/`（约 220MB），**全程离线、无需联网下载**；
-  启动时自动加载随包中文字体（`app/fonts/NotoSansSC-Regular.otf`）与系统字体目录；
-  设置页「渲染内核」卡实时显示解包/就绪/失败状态；渲染进程有看门狗，挂掉自动拉起。
-- **自适应两档**：按屏幕宽高比自动切换——标准档（ar ≥ 1.4，宽屏）与紧凑档（ar < 1.4，如 800×600）。
-- **页面轮换**：系统页 → 日历 + 天气 → 用量模组半宽拼卡（每页 2 张）→ 相册页；轮换间隔可配。
+
+- **原生渲染**使用 Taffy 的 Flexbox 与 Grid 排版，cosmic-text 按实际字形测宽，tiny-skia 与 resvg 绘制图形。Python 负责采集数据、轮播和写入帧缓冲。
+- **离线启动**使用随包静态程序和中文字体，设置页可查看运行状态。渲染进程退出或超时后自动重启。
+- **响应式布局**按屏幕比例切换宽屏、紧凑和竖屏排列。文字过长时先缩小再省略，限制在所属区域内。
+- **页面轮换**依次显示系统、日历与天气、用量拼卡、自定义模组和相册，自动跳过未启用的内容。
 - **系统页**：CPU（最忙 4 核柱状图：柱顶核温、柱下核号 + 频率，另附全核最高/最低/中位/平均与负载）、
   内存环（已用/缓存/可用/Swap）、网络（↓↑ 实时速率 + 累计）、温度传感器（≤4 全部列名，>4 出统计）、
   存储（一圈一卷：环心百分比 + 卷名 + 剩余；>12 卷时前 11 按用量降序 + 第 12 圈为全部卷合计）。
-- **日历 + 天气**：两张竖卡并排——日历顶部大日期 + 星期、下方月历表；天气顶部当前温度、下方逐日预报。
+- **日历 + 天气**：横屏并排、竖屏上下排列，日历顶部大日期 + 星期、下方月历表；天气顶部当前温度、下方逐日预报。
 - **用量模组拼卡**：官方 Plan 模组固定**半宽**，两张并排一屏；单张时右半页由相册按 `album_mode` 补位。
 - 支持显示方向旋转（0°/90°/180°/270°）、屏幕尺寸（PPI 修正缩放）、主题与强调色实时同步。
 
@@ -61,7 +58,7 @@
 ### 安装 / 配置 / 卸载向导
 - **安装**：MIT 许可展示、服务端口（`service_port=${wizard_port}`，默认 8199）、主题、面板刷新间隔、轮换间隔、温度单位、显示器输出开关
 - **配置**：主题 / 刷新 / 轮换 / 温度单位 / 显示器输出
-- **卸载**：数据处理「保留数据（默认）｜清除全部数据（配置 / 模组 / 相册 / 日志 / 渲染内核）」
+- **卸载**：数据处理「保留数据（默认）｜清除全部数据（配置 / 模组 / 相册 / 日志）」
 
 ---
 
@@ -82,14 +79,12 @@
 
 ---
 
-## GPU-less 渲染细节（显示器）
+## 显示器运行方式
 
-- 帧缓冲信息来自 `/sys/class/graphics/fb0/{virtual_size,bits_per_pixel,stride}`
-- Obscura `serve` 通过浏览器级 CDP WebSocket 驱动（`--ready-file` 输出地址），页面由 `/fb` 提供
-- 渲染进程 `/api/fb/boot` 状态机：`pending → probe → extract → browser-ready → page-ready → ready / error`
-- 后端每 2 秒轮询配置（配置向导 / 手动覆盖也能生效），15 秒看门狗检查 `fb_render.py` 存活
-- 安装包按架构拆分：`x86_64` 包（`platform=x86`）与 `arm64` 包（`platform=arm`）各自内置对应内核，
-  不要把两种架构塞进同一个 `platform=all` 包（fnOS 官方规范要求）
+- 从 `/sys/class/graphics/fb0/` 读取尺寸、色深和每行字节数。当前支持 32 bpp BGRA，写屏时保留行尾填充。
+- 渲染进程通过匿名管道接收 JSON，返回长度和 BGRA 像素。未旋转且只有页头变化时，只传输并写入顶部几行。
+- `/api/fb/boot` 报告原生进程、当前页、页数和错误。设置页预览读取实际帧缓冲。Web 面板仍可独立使用。
+- 升级时保留用户数据。旧版本遗留的 `var/obscura/` 缓存不会再被加载，确认无需回退后可自行清理。
 
 ## 目录结构
 
@@ -97,18 +92,18 @@
 fnos-dashboard/
 ├── app/                    # 打包后 → target（TRIM_APPDEST）
 │   ├── bin/
-│   │   ├── dashboard.py    # 后端入口：装配 + HTTP 服务 + 后台线程（内核解包 / 看门狗）
+│   │   ├── dashboard.py    # 后端入口：装配 + HTTP 服务 + 后台线程（看门狗）
 │   │   ├── dash_config.py  # 配置读写、白名单校验、python_exe()
 │   │   ├── dash_stats.py   # /proc 系统状态采集
 │   │   ├── dash_modules.py # 日历/天气 + .neon-dash 扩展模组（子进程隔离、预装）
 │   │   ├── dash_http.py    # HTTP API、鉴权、静态页、相册
-│   │   ├── fb_render.py    # 显示器渲染器（内置 Obscura 截图 → /dev/fb0）
+│   │   ├── fb_render.py    # 采集、轮播和写入 /dev/fb0
+│   │   ├── fb_native.py    # 进程通信和架构选择
 │   │   ├── neon_crypto.py  # .neon-dash 签名验证（纯标准库 ed25519）
 │   │   ├── neon_mod_runner.py  # 模组子进程执行器
 │   │   └── *.neon-dash     # 官方预装模组（构建产物）
-│   ├── web/                # Web 面板 + 设置页 + fb.html（显示器页面）
+│   ├── web/                # Web 面板 + 设置页 + fb.html（独立 HTML 页面）
 │   ├── fonts/              # NotoSansSC-Regular.otf（OFL，随包中文字体）
-│   ├── obscura/            # Obscura 归档（构建时注入）+ LICENSE + build.json（架构/摘要）
 │   └── ui/                 # 桌面入口配置（仅「状态监视设置」，管理员）
 ├── neon-dash/              # 模组开发者套件（ndash.py / MODULE_SPEC.md / preview.py / example/）
 ├── cmd/                    # FPK 生命周期脚本（main / install / upgrade / uninstall / config）
@@ -116,33 +111,29 @@ fnos-dashboard/
 ├── wizard/                 # 安装 / 配置 / 卸载向导
 ├── docs/打包上架指南.md     # 给打包同事的交接文档（证书、fnpack、上架）
 ├── tools/                  # 图标生成、打包转发脚本
-├── manifest                # neon-dashboard, version/服务端口；构建时按架构改写 platform=x86|arm
-├── obscura.lock.json       # 内置 Obscura 版本/资产/SHA256 锁定清单
-└── build.sh                # 构建入口（--arch x86|arm 分别出包）
+├── manifest                # 应用标识、版本、端口及平台
+├── native-renderer/        # Rust 布局、字体、图形、相册和验收清单
+└── build.sh                # 构建入口
 ```
 
 ## 构建与打包
 
-> 完整流程（证书准备、fnpack、自检、提交商店）见 **[docs/打包上架指南.md](docs/打包上架指南.md)**。
+在 Linux 上准备 Python 3.12、Pillow、Rust stable、fnpack 1.3.4。Pillow 用于预览图的自动化检查。运行时渲染器随包提供。
 
 ```bash
-# 开发者证书（FPK 签名，上架必须）：导入一次，或 export FPK_KEY / FPK_CERT
-fnpack cert import -key ./developer.key -crt ./developer.crt
-# 官方模组签名私钥（可选；不设则官方 .neon-dash 为「未签名」）
-export NDASH_KEY=/path/to/neon-dash.secret
-bash build.sh --arch x86   # 生成 dist/neon-dashboard_<ver>_x86_64.fpk（内置 linux x86_64 Obscura 内核）
-bash build.sh --arch arm   # 生成 dist/neon-dashboard_<ver>_arm64.fpk（内置 linux arm64 Obscura 内核）
-# 两个包各自独立签名/上架；本地未签名调试可加 --nosign
-bash build.sh --prepare    # 只准备图标/模组/权限，不下载内核、不生成包
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+bash build.sh --arch all --nosign
+python3 tools/verify_native_fpk.py dist/*_all.fpk --e2e --output dist/installed
 ```
 
-`build.sh --arch` 会按 `obscura.lock.json` 下载并校验对应架构的 Obscura 归档（缓存于 `.build-cache/obscura/`），
-写入 `app/obscura/build.json` 并把该包 `manifest` 的 `platform` 设为 `x86` 或 `arm`（fnOS 规范：含原生二进制不共用 `all`）。
+默认生成 `dist/com.fnos.dashboard_<版本>_all.fpk`，供本地手动安装测试。同一个包包含两份静态可执行文件，启动时根据 CPU 选择一个。所有页面共用同一套源码和测试。
+
+[飞牛 manifest 规范](https://developer.fnnas.com/docs/core-concepts/manifest/) 对 `platform=all` 有架构相关二进制限制。商店构建可使用 `--arch x86` 和 `--arch arm`。详见[构建指南](docs/打包上架指南.md)和[原生渲染验收清单](native-renderer/ACCEPTANCE.md)。
 
 CI（`.github/workflows/fpk-release.yml`）：推 `vX.Y.Z` 标签（须与 `manifest` 版本一致）或手动触发；
 Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签名包）、`NDASH_SIGNING_KEY`（可选）。
 
-本地预览（无需 fnOS）：`python3 app/bin/dashboard.py --port 8199 --web app/web`
+本地预览（无需 fnOS）：`python3 app/bin/dashboard.py --host 127.0.0.1 --port 8199 --web app/web --allow-loopback-admin`
 - fnOS 安装后桌面只有「**状态监视设置**」图标（管理员）；面板用 `http://<NAS>:<端口>/` 直接看
 - 显示器模式在设置页「显示器」里开关；`cmd/main` 启动时拉起 `fb_render.py`
 
@@ -186,9 +177,8 @@ Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签�
 - [`neon-dash/ndash.py`](neon-dash/ndash.py) —— 打包 / 签名 / 验证
 - [`docs/打包上架指南.md`](docs/打包上架指南.md) —— 打包上架交接
 
-## 已在真实 fnOS 上验证（1.2.1202 / Debian 12 / x86_64）
+## 旧版真机记录（1.2.1202 / Debian 12 / x86_64）
 
 - 80 线程双路 Xeon、3 卷、8 温度传感器、真实网卡速率；800×600 显示器（紧凑档）与宽屏（标准档）均实测
-- HTML 渲染管线（chrome-headless + DevTools WebSocket → /dev/fb0）全链路（0.2.x 历史记录；0.3.0 起渲染内核改为内置 Obscura）
 - 4 个官方模组半宽拼卡、日历 + 天气、相册、主题/强调色实时同步
 - 统一网关管理员入口、公开接口脱敏、管理接口 403、卸载「清除数据」、安装/配置/卸载向导

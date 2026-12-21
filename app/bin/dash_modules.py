@@ -4,7 +4,7 @@
 
 - 内置模组：日历 / 天气（Open-Meteo 免费源 + 和风天气，统一 current/daily 模型）
 - 扩展模组（.neon-dash）：安装 / ed25519 签名验证 / 独立子进程加载执行
-- WMO_TEXT / WMO_EN 为 Open-Meteo 天气码正本，fb_render.py 亦从此导入
+- WMO_TEXT / WMO_EN 为 Open-Meteo 天气码正本
 """
 
 import calendar as _calendar
@@ -469,7 +469,7 @@ def normalize_ext_payload(data, mod_id):
     - windows 保留 label/pct/reset_at/remain_s/span_s/used/total/unit；
       数值字段仅接受数字或 None（不把 0 当缺失）。
     - lines 规范为 [[str, str], ...]，bars 规范为 [[label, pct_or_None], ...]，
-      与 fb.html/pageLegacy、fb_render.page_ext、preview 的既有二维契约一致。
+      与 fb.html/pageLegacy、原生显示器、preview 的既有二维契约一致。
     """
     if not isinstance(data, dict):
         return {"title": mod_id, "error": "模组返回格式无效"}

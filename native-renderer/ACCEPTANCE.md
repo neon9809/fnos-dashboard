@@ -1,0 +1,65 @@
+# 原生显示器迁移与验收
+
+## 实施顺序
+
+1. 固定现有系统页、日历天气、模组和相册的顺序、数据契约和异常行为。
+2. 用 Taffy 约束子容器，用 cosmic-text 测量和裁剪文字。渲染器复用字体、图标和布局，只有页头变化时局部输出。
+3. 启动、看门狗、设置、预览和构建只使用原生内核。打包前检查架构，解包后检查内容和可执行权限。
+4. 在临时目录启动真实 HTTP 后端和渲染进程，通过管理 API 改配置、上传相册、轮转和停止。模拟 Linux 显示设备、sysfs 和外部天气 HTTP 服务，使用真实后端和原生程序。
+5. 检查测试生成的画面。记录自动化验证的范围和仍需真机验证的项目。
+
+## 检查表
+
+- [x] 系统页覆盖 CPU、内存、网络、传感器、存储卷，检查 0、1、12 和超过 12 卷。
+- [x] 检查横屏、紧凑、竖屏、超长中文、六套主题、强调色与摄氏/华氏切换。
+- [x] 验证日历与天气单开、双开、预报、缓存与错误状态。
+- [x] 验证用量卡配对、单卡相册补位、计时与节奏、自定义列表与进度条。
+- [x] 验证 JPEG、PNG、WebP，替换与删除，三种相册模式，异常图片不影响后续页。
+- [x] 检查时钟增量帧等于全帧，四个旋转方向、行填充、超时、重启和关闭。
+- [x] 本地 4 项 Rust 测试、9 项原生集成测试、两组 Node.js 回归、JSON / YAML 和脚本语法检查。
+- [x] 本地 Python 测试发现 55 项，其中 54 项通过，另 1 项需要 Unix 套接字。沙箱禁止创建 AF_UNIX，保留原用例由 Linux CI 重跑。
+- [x] 检查包内无浏览器，AMD64 和 ARM64 启动选择正确，解包后完成一次完整轮播并返回系统页。
+- [ ] 在 fnOS 实机验收显示权限、色序、方向、升级和长时间运行。
+
+## 本地复现
+
+Linux 环境需要 Python 3.12、Pillow、Node.js、Rust stable 和 fnpack 1.3.4。ARM64 模拟测试还需要 qemu-aarch64。
+
+```bash
+cargo fmt --manifest-path native-renderer/Cargo.toml --check
+cargo test --release --locked --manifest-path native-renderer/Cargo.toml
+cargo build --release --locked --manifest-path native-renderer/Cargo.toml
+python3 -m unittest discover -s tests -v
+python3 tests/native_e2e.py --output dist/e2e
+python3 tools/native_preview.py --output dist/previews
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+bash build.sh --arch all --nosign
+python3 tools/verify_native_fpk.py dist/*_all.fpk --e2e --output dist/installed
+python3 tools/verify_native_fpk.py dist/*_all.fpk --qemu-aarch64 qemu-aarch64
+python3 tools/native_bench.py --binary dist/build-all/app/bin/native/x86_64/fnos-native-renderer
+```
+
+- 系统页用 11 组尺寸 × 11 种卷数，模组用 7 组尺寸 × 7 种页面。逐节点检查正面积、父容器边界和同级交叠。
+- 端到端测试在临时目录启动实际 HTTP 服务，通过管理 API 保存设置、启停显示器、上传和删除照片。每行附加 64 字节填充，检查读回预览尺寸、颜色和填充完整性。
+- 天气走本地 HTTP 服务，地理解析、当前温度和五天预报均由应用处理。模拟模组使用正式子进程执行器，验证用量卡、列表和进度条。只在实际写屏后读取页面状态，检查系统 → 日历天气 → 用量与照片 → 扩展 → 相册 → 系统。
+- ARM64 模式下在临时副本中指定系统架构，运行包内 ARM64 ELF。宿主机仍负责 Python 服务和设备模拟。
+- 性能脚本针对 1920×1080，预热后交替修改 CPU 用量和时钟。记录 Rust 进程 PSS、CPU 时间、管道传输量和延时。端到端测试另记录 800×600 下三个常驻进程的 PSS 快照。真机应同屏、同配置、同刷新率对比旧版。
+
+## 本地测量记录
+
+下表为双架构测试包在共享 Linux 测试环境中的单次记录，未连接物理屏幕。预览使用模拟天气和模组数据。
+
+| 场景 | 测量结果 |
+| --- | --- |
+| 800×600 开启显示器并读取预览 | 后端、Python 显示驱动、原生进程合计 PSS 56,353 KiB，约 55.0 MiB |
+| 1920×1080 系统页，30 对全帧和时钟帧 | Rust 单进程 PSS 20,844 KiB，约 20.4 MiB |
+| 1920×1080 数据传输 | 全帧 8,294,400 字节，页头 706,560 字节，时钟刷新传输量减少约 91.5% |
+
+以上数字仅描述本次采样，无法直接推算实际 NAS 的内存峰值或相对旧版的性能提升。
+
+## fnOS 真机
+
+- [ ] 两种设备手动安装，验证桌面管理员入口、设备权限和用户配置保留。
+- [ ] 实际 HDMI/VGA 输出检查中文、色序、行宽、旋转、显示器休眠与唤醒。
+- [ ] 用真实城市、天气源及已配置的官方模组跑两轮，检查断网、恢复和慢请求。
+- [ ] 连续运行 24 小时，记录 CPU、内存和子进程数量。停止后检查设备锁释放和子进程回收。
