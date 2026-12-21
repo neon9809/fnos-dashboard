@@ -14,7 +14,7 @@ import shutil
 import sys
 import threading
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.4.0"
 MASK = "••••••••"
 THEMES = ("midnight", "graphite", "emerald", "solar", "sakura", "light")
 CARD_KEYS = ("cpu", "memory", "disk", "diskio", "network", "temperature", "info")

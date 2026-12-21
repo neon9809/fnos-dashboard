@@ -1,5 +1,5 @@
 appname=com.fnos.dashboard
-version=0.3.2
+version=0.4.0
 display_name=状态监视
 desc=<b>fnOS 状态监视面板</b>——为飞牛 fnOS 打造的开源系统监控应用：Web 只读面板 + HDMI/VGA 显示器直出 + 可扩展用量模组。<br><br>✦ 实时监控：CPU（最忙核心柱状图 + 核温/频率/负载）/ 内存 / 存储卷（一圈一卷）/ 磁盘 IO / 网络速率 / 温度传感器<br>✦ 显示器直出：内置 Rust 原生渲染器，随包提供中文字体，支持横竖屏和自动轮播，无需浏览器。<br>✦ 用量模组：预装火山方舟 / 智谱 GLM / MiniMax / Kimi 四个 Coding Plan 用量卡（5 小时 + 周窗口、重置倒计时、消耗节奏），半宽拼卡；支持 .neon-dash 自定义模组与 ed25519 签名校验<br>✦ 日历 + 天气：月历与逐日预报拼卡；Open-Meteo 免密钥，可选和风天气（含花粉过敏指数）<br>✦ 相册轮换、6 款内置主题 + 任意强调色，Web 面板与显示器实时同步<br><br>⚙ 桌面「状态监视设置」图标（仅管理员可见，经飞牛应用门户校验登录态）；面板页只读可局域网查看，公开接口不暴露任何密钥；模组启用前有风险告知<br>📦 项目地址：<a href='https://github.com/neon9809/fnos-dashboard'>github.com/neon9809/fnos-dashboard</a><br>👤 作者主页：<a href='https://github.com/neon9809'>github.com/neon9809</a>
 platform=all
@@ -16,4 +16,4 @@ install_dep_apps=python312
 desktop_uidir=ui
 desktop_applaunchname=com.fnos.dashboard.settings
 ctl_stop=true
-changelog=实验版：原生显示器渲染，支持系统、日历、天气、用量、扩展和相册轮播。
+changelog=0.4.0：显示器出图改为原生内核。<br>✦ 资源占用：移除内置的无头浏览器，改用随包的 Rust 原生渲染器。显示器常驻内存从 1 GB 以上降到约 60 MB，CPU 只在出帧瞬间占用，安装包从约 78 MB 缩小到约 9 MB。<br>✦ 显示：系统、日历天气、用量、扩展模组和相册各页按实际字形排版；横竖屏自适应，0/90/180/270° 旋转由原生内核直接输出。<br>✦ 相册：仅支持 JPG，单张不超过 2MB；旧版上传的 PNG / WebP 需重新上传。<br>✦ 稳定性：模组返回 NaN / Infinity 等无效数值时显示为「--」，不再中断显示。

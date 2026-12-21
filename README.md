@@ -3,7 +3,7 @@
 为飞牛 fnOS 打造的开源系统状态监视应用：**Web 只读面板**（局域网浏览器）+ **显示器直出**
 （HDMI/VGA 帧缓冲，无需键鼠）+ **可扩展的用量模组系统**。遵循 FPK 规范打包（`appname=com.fnos.dashboard`）。
 
-实验分支沿用 **0.3.2**（`manifest` 的 `version` 与 `app/bin/dash_config.py` 的 `APP_VERSION` 保持一致）。
+当前版本 **0.4.0**（`manifest` 的 `version` 与 `app/bin/dash_config.py` 的 `APP_VERSION` 保持一致）。0.4.0 起显示器由随包的 Rust 原生渲染器出图，不再内置浏览器。
 
 ---
 
@@ -11,7 +11,7 @@
 
 ### 显示器直出（/dev/fb0）
 
-- **原生渲染**使用 Taffy 的 Flexbox 与 Grid 排版，cosmic-text 按实际字形测宽，tiny-skia 与 resvg 绘制图形。Python 负责采集数据、轮播和写入帧缓冲。
+- **原生渲染**使用 Taffy 的 Flexbox 与 Grid 排版，cosmic-text 按实际字形测宽，tiny-skia 与 resvg 绘制图形。Python 负责采集数据、轮播和写入帧缓冲；显示方向旋转由 Rust 直接输出整帧。
 - **离线启动**使用随包静态程序和中文字体，设置页可查看运行状态。渲染进程退出或超时后自动重启。
 - **响应式布局**按屏幕比例切换宽屏、紧凑和竖屏排列。文字过长时先缩小再省略，限制在所属区域内。
 - **页面轮换**依次显示系统、日历与天气、用量拼卡、自定义模组和相册，自动跳过未启用的内容。
@@ -47,12 +47,14 @@
 - 模组在独立子进程执行（`neon_mod_runner.py`，15s 超时），崩溃/挂起不影响主程序
 - `app/bin/*.neon-dash` 为**官方预装包**：启动时按内容摘要比对自动更新（改了源码没 bump 版本也会覆盖）
 - 官方 Plan 类模组由服务端统一补 `layout: half`（无论模组版本/报错兜底，都保持半宽拼卡）
+- 模组返回的数值若为 NaN / Infinity 等无效值，显示器按未知显示「--」，不会中断出图
 
 官方预装：**volc-plan**（火山方舟 Plan：Coding / Agent，5h/周/月窗口）、**glm-plan**（智谱 GLM Coding Plan）、
 **minimax-plan**（MiniMax M Plan）、**kimi-plan**（Kimi Coding Plan）。
 
 ### 相册（显示器轮换）
-- 上传图片存 `var/photos/`（任意比例，cover 裁切上屏）
+- 仅支持 **JPG**，单张不超过 **2MB**；任意比例按 cover 裁切上屏，存 `var/photos/`
+- 旧版本上传的 PNG / WebP 不再显示（文件保留在磁盘上），重新上传一张 JPG 即可
 - `album_mode`：`filler`（只补 Plan 拼卡页的空半页，默认）/ `page`（独立整屏页）/ `both`
 
 ### 安装 / 配置 / 卸载向导
@@ -82,7 +84,7 @@
 ## 显示器运行方式
 
 - 从 `/sys/class/graphics/fb0/` 读取尺寸、色深和每行字节数。当前支持 32 bpp BGRA，写屏时保留行尾填充。
-- 渲染进程通过匿名管道接收 JSON，返回长度和 BGRA 像素。未旋转且只有页头变化时，只传输并写入顶部几行。
+- 渲染进程通过匿名管道接收 JSON，返回长度和 BGRA 像素。未旋转且只有页头变化时，只传输并写入顶部几行；旋转方向下由 Rust 输出显示器方向的整帧。
 - `/api/fb/boot` 报告原生进程、当前页、页数和错误。设置页预览读取实际帧缓冲。Web 面板仍可独立使用。
 - 升级时保留用户数据。旧版本遗留的 `var/obscura/` 缓存不会再被加载，确认无需回退后可自行清理。
 
@@ -102,7 +104,7 @@ fnos-dashboard/
 │   │   ├── neon_crypto.py  # .neon-dash 签名验证（纯标准库 ed25519）
 │   │   ├── neon_mod_runner.py  # 模组子进程执行器
 │   │   └── *.neon-dash     # 官方预装模组（构建产物）
-│   ├── web/                # Web 面板 + 设置页 + fb.html（独立 HTML 页面）
+│   ├── web/                # Web 面板（index.html）+ 设置页（settings.html）
 │   ├── fonts/              # NotoSansSC-Regular.otf（OFL，随包中文字体）
 │   └── ui/                 # 桌面入口配置（仅「状态监视设置」，管理员）
 ├── neon-dash/              # 模组开发者套件（ndash.py / MODULE_SPEC.md / preview.py / example/）
@@ -112,7 +114,7 @@ fnos-dashboard/
 ├── docs/打包上架指南.md     # 给打包同事的交接文档（证书、fnpack、上架）
 ├── tools/                  # 图标生成、打包转发脚本
 ├── manifest                # 应用标识、版本、端口及平台
-├── native-renderer/        # Rust 布局、字体、图形、相册和验收清单
+├── native-renderer/        # Rust 布局、字体、图形、相册，验收清单与第三方许可声明
 └── build.sh                # 构建入口
 ```
 
@@ -162,7 +164,7 @@ Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签�
 | `/api/status` | GET | 局域网 | 系统 JSON 快照 + 当前配置（脱敏） |
 | `/api/modules` | GET | 局域网 | 已启用模组数据 + 配置（脱敏） |
 | `/api/config` | GET | 局域网 | 显示配置（脱敏） |
-| `/api/photos/current` `info` | GET | 局域网 | 相册当前图 / 状态 |
+| `/api/photos/current` `info` | GET | 管理员 | 相册当前图 / 状态 |
 | `/settings` | GET | 管理员 | 设置页 |
 | `/api/settings` | GET / POST | 管理员 | 完整配置读取 / 保存（白名单 + 原子写盘） |
 | `/api/fb/info` `dump.png` `boot` | GET | 管理员 | 显示器状态 / 预览图 / 渲染内核状态 |
