@@ -103,6 +103,16 @@
           </select>
         </label>
         <p class="hint">设置尺寸后按 PPI 修正字体缩放；留空则按分辨率自适应。中文字体已随包提供。</p>
+        <h3>物理输出分辨率</h3>
+        <label class="field">输出模式
+          <select id="set-fb-mode"><option value="">读取中…</option></select>
+        </label>
+        <div class="fb-mode-actions">
+          <button type="button" id="fb-mode-test" class="btn-mini">测试所选分辨率</button>
+          <button type="button" id="fb-mode-confirm" class="btn-mini" disabled>保留此分辨率</button>
+          <button type="button" id="fb-mode-cancel" class="btn-mini" disabled>立即恢复</button>
+        </div>
+        <p id="fb-mode-status" class="hint">只使用显示器当前报告的原生模式；测试 15 秒，确认后才会保存。</p>
       </section>
 
       <!-- ===== 模组 ===== -->

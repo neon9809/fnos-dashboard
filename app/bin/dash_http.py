@@ -27,11 +27,13 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import dash_proc
+import fb_modes
 import fb_native
 from dash_config import APP_VERSION, MASK, public_config, python_exe
 from dash_modules import MODULES, calendar_payload
 
 _PHOTO_LOCK = threading.Lock()
+_FB_MODE_LOCK = threading.Lock()
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -434,6 +436,53 @@ class Handler(BaseHTTPRequestHandler):
     def _owned_fb_pids(self):
         return dash_proc.owned_pids(self.var_dir, "fb", fb_bin_path())
 
+    def _handle_fb_mode_post(self, path):
+        if path == "/api/fb/mode/test":
+            body = self._read_json()
+            token = body.get("token") if isinstance(body, dict) else None
+            if not isinstance(token, str) or not token or len(token) > 128:
+                self._send_json(400, {"ok": False, "error": "模式标识无效"})
+                return
+            r = self._fb_mode_call("test", token=token)
+            if r.get("ok"):
+                r["saved"] = self.config.get().get("fb_output_mode")
+            self._send_json(200 if r.get("ok") else 400, r)
+            return
+        if path == "/api/fb/mode/cancel":
+            r = self._fb_mode_call("cancel")
+            self._send_json(200 if r.get("ok") else 400, r)
+            return
+        # /api/fb/mode/confirm: persist only against a still-active pending test,
+        # and roll the config back if the display process rejects commit.
+        st = self._fb_mode_call("status", timeout=2.0)
+        pending = (st.get("status") or {}).get("pending") if st.get("ok") else None
+        if not st.get("ok") or not pending or not pending.get("test_id"):
+            self._send_json(400, {"ok": False, "error": "测试已结束或已超时，请重新测试"})
+            return
+        desc = pending.get("descriptor")
+        old_desc = self.config.get().get("fb_output_mode")
+        ok, err = self.config.update({"fb_output_mode": desc},
+                                     installed_ids=self.ext.installed_ids(),
+                                     allow_fb_mode=True)
+        if not ok:
+            self._send_json(500, {"ok": False, "error": err or "保存分辨率配置失败"})
+            return
+        r = self._fb_mode_call("confirm", test_id=pending["test_id"])
+        if not r.get("ok"):
+            self.config.update({"fb_output_mode": old_desc},
+                               installed_ids=self.ext.installed_ids(),
+                               allow_fb_mode=True)
+            self._send_json(409, r)
+            return
+        r["saved"] = self.config.get().get("fb_output_mode")
+        self._send_json(200, r)
+
+    def _fb_mode_call(self, cmd, timeout=8.0, **extra):
+        try:
+            return fb_modes.call_display(self.var_dir, cmd, timeout=timeout, **extra)
+        except Exception as exc:
+            return {"ok": False, "error": "显示器模式控制不可用（请先启用显示器输出）：%s" % exc}
+
     def _fb_info(self):
         base = "/sys/class/graphics/fb0"
         info = {"exists": os.path.exists("/dev/fb0"), "w": 0, "h": 0,
@@ -454,9 +503,30 @@ class Handler(BaseHTTPRequestHandler):
         except ImportError:
             pass
         info["renderer_running"] = bool(self._owned_fb_pids())
+        if os.path.exists(fb_modes.socket_path(self.var_dir)):
+            st = self._fb_mode_call("status", timeout=1.0)
+            if st.get("ok") and isinstance(st.get("status"), dict):
+                info["display"] = st["status"]
+                info["w"] = st["status"].get("w") or info["w"]
+                info["h"] = st["status"].get("h") or info["h"]
         return info
 
     def _fb_dump_png(self):
+        # Prefer the controller's last complete rendered frame: when DRM is driving
+        # the CRTC directly, the old /dev/fb0 buffer is not what the screen shows.
+        if os.path.exists(fb_modes.socket_path(self.var_dir)):
+            r = self._fb_mode_call("preview", timeout=2.0)
+            expected = os.path.realpath(fb_modes.preview_path(self.var_dir))
+            try:
+                w, h, stride = int(r.get("w")), int(r.get("h")), int(r.get("stride"))
+                if (r.get("ok") and os.path.realpath(r.get("path") or "") == expected
+                        and stride == w * 4 and 0 < w <= 8192 and 0 < h <= 8192):
+                    with open(expected, "rb") as f:
+                        raw = f.read()
+                    if len(raw) == w * h * 4:
+                        return bgra_to_png(w, h, raw, stride)
+            except Exception:
+                pass
         try:
             w, h, bgra, stride = fb_raw_read()
         except Exception:
@@ -538,6 +608,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_static("/settings.html")
         if path == "/api/fb/info":
             self._send_json(200, {"ok": True, "fb": self._fb_info()})
+            return
+        if path == "/api/fb/modes":
+            r = self._fb_mode_call("list")
+            if r.get("ok"):
+                r["saved"] = self.config.get().get("fb_output_mode")
+            self._send_json(200 if r.get("ok") else 400, r)
+            return
+        if path == "/api/fb/mode/status":
+            r = self._fb_mode_call("status", timeout=2.0)
+            if r.get("ok"):
+                r["saved"] = self.config.get().get("fb_output_mode")
+            self._send_json(200, r)
             return
         if path == "/api/fb/boot":
             # 跟踪原生进程、首帧写入和最近成功出帧。
@@ -646,9 +728,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._is_admin():
             if path == "/api/settings" or path == "/api/config" or \
+                    path.startswith("/api/fb/mode/") or \
                     path.startswith("/api/ext/") or path.startswith("/api/photos/"):
                 self._deny_local_only()
                 return
+        if path.startswith("/api/fb/mode/") and path in (
+                "/api/fb/mode/test", "/api/fb/mode/confirm", "/api/fb/mode/cancel"):
+            with _FB_MODE_LOCK:
+                self._handle_fb_mode_post(path)
+            return
         if path == "/api/photos/upload":
             from urllib.parse import parse_qs
             q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
@@ -831,10 +919,14 @@ def restart_fb_renderer(config, var_dir, port):
             env = dict(os.environ)
             env["TRIM_PKGVAR"] = var_dir
             env["TRIM_PKGETC"] = os.path.dirname(getattr(config, "path", "") or "")
+            saved_mode = cfg.get("fb_output_mode")
+            env["TRIM_FB_OUTPUT_MODE"] = json.dumps(saved_mode) if saved_mode else ""
+            cmd = [python_exe(), fb_bin, "--fb", "/dev/fb0",
+                   "--api", "http://127.0.0.1:%d" % port]
+            if getattr(config, "path", ""):
+                cmd.extend(["--config", config.path])
             proc = subprocess.Popen(
-                [python_exe(), fb_bin, "--fb", "/dev/fb0",
-                 "--api", "http://127.0.0.1:%d" % port],
-                stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                 env=env, start_new_session=True)
         except OSError as e:
             _fb_log(var_dir, "restart: 拉起失败 %r" % e)

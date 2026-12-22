@@ -165,10 +165,10 @@ start_fb() {
     fi
     # 与后端 restart_fb_renderer 共用同一实例锁，避免并发拉起两份渲染器
     PYTHONPATH="${APP_DIR}/bin${PYTHONPATH:+:$PYTHONPATH}" \
-        TRIM_PKGVAR="$VAR_DIR" "$PY_BIN" - "$VAR_DIR" "$FB_BIN" "$PORT" <<'PY' 2>/dev/null || true
+        TRIM_PKGVAR="$VAR_DIR" "$PY_BIN" - "$VAR_DIR" "$FB_BIN" "$PORT" "$CFG_FILE" <<'PY' 2>/dev/null || true
 import os, subprocess, sys
 import dash_proc
-var_dir, fb_bin, port = sys.argv[1], sys.argv[2], sys.argv[3]
+var_dir, fb_bin, port, cfg_file = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 with dash_proc.instance_lock(var_dir, "fb"):
     if dash_proc.owned_pids(var_dir, "fb", fb_bin):
         raise SystemExit(0)
@@ -178,7 +178,7 @@ with dash_proc.instance_lock(var_dir, "fb"):
         env["TRIM_PKGVAR"] = var_dir
         proc = subprocess.Popen(
             [sys.executable, fb_bin, "--fb", "/dev/fb0",
-             "--api", "http://127.0.0.1:%s" % port],
+             "--api", "http://127.0.0.1:%s" % port, "--config", cfg_file],
             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
             env=env, start_new_session=True)
     finally:

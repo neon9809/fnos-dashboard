@@ -13,6 +13,9 @@ import threading
 import time
 import urllib.request
 
+import fb_kms
+import fb_modes
+
 # 与 Web 端 style.css 保持一致的 6 套主题调色板
 # （bg = style.css 各主题的 --bg1；新增主题时三处需同步：style.css / web js THEMES / 此处）
 PALETTES = {
@@ -155,7 +158,7 @@ def write_boot_state_file(var_dir, boot_state):
         print("[fb] 无法记录显示状态 %s" % exc, flush=True)
 
 
-class _StopRequested(Exception):
+class _StopRequested(BaseException):
     pass
 
 
@@ -191,49 +194,75 @@ def _install_stop_handlers():
         pass
 
 
-def native_loop(fb, fetcher, var_dir, photos):
+class _OutputChanged(Exception):
+    pass
+
+
+def allow_partial(rotate, force_full, generation, last_gen):
+    return not rotate and not force_full and generation == last_gen
+
+
+def native_loop(controller, fetcher, var_dir, photos):
     import fb_native
     slides = fb_native.Slideshow()
+    restart_delay = 0
+    first_report = True
     while True:
+        if restart_delay:
+            time.sleep(restart_delay)
         driver = None
+        force_full = True
         try:
             driver = fb_native.NativeDriver(fb_native.native_binary(), _BUNDLED_FONT, photos=photos)
             _register_driver(driver)
             print("[fb] 原生渲染器 pid=%d" % driver.p.pid, flush=True)
-            first = True
             last_page = None
             last_report = 0
+            last_gen = None
             while True:
                 start = time.monotonic()
                 cfg, stats, offline = fetcher.snapshot
                 rotate = cfg.get("fb_rotate", 0)
-                w, h = (fb.h, fb.w) if rotate in (90, 270) else (fb.w, fb.h)
+                fw, fh, generation = controller.geometry()
+                w, h = (fh, fw) if rotate in (90, 270) else (fw, fh)
                 pages = fb_native.build_pages(fetcher.modules, cfg.get("album_mode", "filler"),
                                               fb_native.photo_version(photos))
                 page = slides.select(pages, cfg.get("rotate_seconds", 15), start)
                 req = fb_native.request(w, h, stats, cfg, PALETTES, offline)
                 req["page"] = page
-                # Rust turns the canvas for a sideways-mounted display; such
-                # frames are always complete, so partial updates stay upright-only.
                 req["rotate"] = rotate
-                pixels = driver.render(req, partial=not rotate)
-                fb.blit(pixels)
+                # A generation change must draw a full frame even when w/h stay
+                # identical (e.g. 800x600@60 -> 800x600@56 and back): Rust's cached
+                # baseline belongs to another physical buffer otherwise.
+                partial = allow_partial(rotate, force_full, generation, last_gen)
+                pixels = driver.render(req, partial=partial)
+                if not controller.write_frame(pixels, generation):
+                    force_full = True
+                    raise _OutputChanged()
+                force_full = False
+                last_gen = generation
                 current_page = (page["index"], page["kind"], len(pages))
-                if first or current_page != last_page or start - last_report >= 5:
+                if first_report or current_page != last_page or start - last_report >= 5:
                     write_boot_state_file(var_dir, {
-                        "stage": "first-frame" if first else "streaming",
+                        "stage": "first-frame" if first_report else "streaming",
                         "pid": os.getpid(), "pct": 100, "ts": time.time(),
                         "backend": "native", "error": "", "offline": offline,
                         "page": page["kind"], "index": page["index"], "pages": len(pages),
                         "worker": driver.p.pid,
                     })
-                    first = False
+                    first_report = False
                     last_report = start
                     last_page = current_page
                 time.sleep(max(0.05, 1 - (time.monotonic() - start)))
+        except _OutputChanged:
+            # A mode switch happened while Rust was drawing: immediately draw a
+            # complete frame at the new geometry instead of sleeping 5 seconds.
+            restart_delay = 0
+            continue
         except _StopRequested:
             raise
         except Exception as exc:
+            restart_delay = 5
             print("[fb] 原生渲染失败，5 秒后重试：%r" % exc, flush=True)
             write_boot_state_file(var_dir, {
                 "stage": "error", "pid": os.getpid(), "ts": time.time(),
@@ -243,7 +272,7 @@ def native_loop(fb, fetcher, var_dir, photos):
             if driver:
                 driver.close()
             _register_driver(None)
-        time.sleep(5)
+        restart_delay = 5
 
 
 def main():
@@ -253,6 +282,8 @@ def main():
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--photos", default="",
                     help="相册图片目录（默认 TRIM_PKGVAR/photos）")
+    ap.add_argument("--config", default=os.environ.get("TRIM_FB_CONFIG", ""),
+                    help="config.json 路径，用于启动时读取已确认的原生分辨率")
     args = ap.parse_args()
 
     try:
@@ -268,18 +299,38 @@ def main():
     fetcher.ready.wait(timeout=0.5)
 
     var_dir = os.environ.get("TRIM_PKGVAR", "/tmp")
+    saved_mode = fb_modes.load_saved_mode_file(args.config)
+    if saved_mode is None and not args.config:
+        raw_saved = os.environ.get("TRIM_FB_OUTPUT_MODE", "")
+        if raw_saved:
+            try:
+                candidate = json.loads(raw_saved)
+                if fb_kms.valid_descriptor(candidate):
+                    saved_mode = candidate
+            except ValueError:
+                pass
+    controller = None
+    server = None
     renderer_pid = os.getpid()
     _install_stop_handlers()
-    write_boot_state_file(var_dir, {
-        "stage": "starting", "pct": 0, "error": "",
-        "pid": renderer_pid, "ts": time.time(),
-    })
     try:
-        native_loop(fb, fetcher, var_dir, args.photos or os.path.join(var_dir, "photos"))
+        controller = fb_modes.DisplayController(fb, var_dir, saved_mode=saved_mode)
+        server = fb_modes.DisplayControlServer(controller)
+        server.start()
+        write_boot_state_file(var_dir, {
+            "stage": "starting", "pct": 0, "error": "",
+            "pid": renderer_pid, "ts": time.time(),
+        })
+        native_loop(controller, fetcher, var_dir, args.photos or os.path.join(var_dir, "photos"))
     except _StopRequested:
         print("[fb] 停止原生渲染", flush=True)
     finally:
-        fb.close()
+        if server is not None:
+            server.close()
+        if controller is not None:
+            controller.close()
+        else:
+            fb.close()
 
 
 if __name__ == "__main__":

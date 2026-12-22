@@ -226,6 +226,9 @@ body {
   .text-input { min-width: 120px; }
 }
 
+.fb-mode-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.fb-mode-actions button:disabled { opacity: .45; cursor: not-allowed; }
+
 .sub-field { margin-left: 0; padding-left: 10px; border-left: 2px solid var(--card-brd); }
 .idx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 13px; }
 .idx-grid label { display: flex; align-items: center; gap: 6px; cursor: pointer; }

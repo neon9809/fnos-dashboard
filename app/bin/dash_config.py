@@ -41,6 +41,7 @@ DEFAULT_CONFIG = {
     "rotate_seconds": 15,
     "screen_inches": 0,          # 0=按分辨率自适应；>0 时按 PPI 估算缩放
     "fb_rotate": 0,              # 显示方向：0/90/180/270
+    "fb_output_mode": None,      # 已确认的原生 DRM mode 指纹；None=跟随系统 fb
     "modules": {"calendar": True, "weather": False},
     "weather_city": "北京",
     # 和风天气（qweather）配置
@@ -59,6 +60,15 @@ DEFAULT_CONFIG = {
     # 设置后局域网可凭密码换取 X-Admin-Token 访问管理面）
     "admin_password": "",
 }
+
+
+def _clean_fb_output_mode(value):
+    if value is None:
+        return None
+    from fb_kms import valid_descriptor
+    if not valid_descriptor(value):
+        raise ValueError("显示器原生分辨率描述无效")
+    return copy.deepcopy(value)
 
 
 def to_bool(v):
@@ -291,6 +301,10 @@ class Config:
             out["screen_inches"] = min(200.0, max(0.0, float(out.get("screen_inches", 0))))
         except (TypeError, ValueError):
             out["screen_inches"] = 0.0
+        try:
+            out["fb_output_mode"] = _clean_fb_output_mode(out.get("fb_output_mode"))
+        except ValueError:
+            out["fb_output_mode"] = None
         city = str(out.get("weather_city") or "").strip()[:40]
         out["weather_city"] = city or DEFAULT_CONFIG["weather_city"]
         out["weather_provider"] = "qweather" \
@@ -419,7 +433,7 @@ class Config:
             self._version += 1
             return True, ""
 
-    def update(self, patch, installed_ids=None):
+    def update(self, patch, installed_ids=None, allow_fb_mode=False):
         """校验并合并补丁，原子写盘。返回 (ok, error)。"""
         if not isinstance(patch, dict):
             return False, "无效的配置补丁"
@@ -477,6 +491,13 @@ class Config:
                 clean["screen_inches"] = min(200.0, max(0.0, float(patch["screen_inches"])))
             except (TypeError, ValueError):
                 return False, "屏幕尺寸无效"
+        if "fb_output_mode" in patch:
+            if not allow_fb_mode:
+                return False, "分辨率需通过“测试后确认”流程设置"
+            try:
+                clean["fb_output_mode"] = _clean_fb_output_mode(patch["fb_output_mode"])
+            except ValueError as e:
+                return False, str(e)
         if "modules" in patch:
             mods = patch["modules"]
             if not isinstance(mods, dict):
