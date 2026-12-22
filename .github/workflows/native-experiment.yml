@@ -50,6 +50,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y qemu-user
           python3 tools/verify_native_fpk.py dist/*_all.fpk --qemu-aarch64 qemu-aarch64
+      - name: Upload unsigned test package from manual non-experiment runs
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/experimental/native-renderer'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fnos-dashboard-unsigned-all
+          path: dist/*_all.fpk
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: native-preview

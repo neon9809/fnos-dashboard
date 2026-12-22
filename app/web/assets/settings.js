@@ -52,6 +52,9 @@ var serverState = null;   // 最近一次服务器已保存的（脱敏）配置
 var stateLoaded = false;
 var previewTimer = null;
 var fbInfo = null;
+var fbModeOptions = [];
+var fbModeStatus = null;
+var fbModeBusy = false;
 
 function deepCopy(o) { return JSON.parse(JSON.stringify(o)); }
 
@@ -235,6 +238,111 @@ function renderFbInfo(info) {
     ? '<span class="ok">运行中</span>'
     : '<span class="bad">未运行</span>（保存设置后会自动拉起；若仍不显示请检查日志）'));
   el.innerHTML = lines.join("<br>");
+}
+
+function renderFbModeState(st, fromTick) {
+  if (st) fbModeStatus = st;
+  st = fbModeStatus || {};
+  var pending = st.pending || null;
+  var sel = document.getElementById("set-fb-mode");
+  var btnTest = document.getElementById("fb-mode-test");
+  var btnOk = document.getElementById("fb-mode-confirm");
+  var btnCancel = document.getElementById("fb-mode-cancel");
+  if (!sel || !btnTest) return;
+  sel.disabled = fbModeBusy || !!pending || !fbModeOptions.length;
+  btnTest.disabled = fbModeBusy || !!pending || !fbModeOptions.length;
+  btnOk.disabled = fbModeBusy || !pending || !!pending.rolling_back;
+  btnCancel.disabled = fbModeBusy || !pending;
+  var msg = document.getElementById("fb-mode-status");
+  if (pending && pending.rolling_back) {
+    msg.textContent = "正在恢复原分辨率（后台重试中），恢复完成前不能确认。";
+  } else if (pending) {
+    var left = Math.max(0, Math.ceil(Number(pending.remaining) || 0));
+    msg.textContent = "正在测试 " + pending.label + "，剩余约 " + left +
+      " 秒未确认将自动恢复。确认后才会写入设置。";
+  } else if (!fromTick) {
+    if (st.error) msg.textContent = st.error;
+    else if (st.notice) msg.textContent = st.notice;
+    else msg.textContent = "只使用显示器当前报告的原生模式；测试 15 秒，确认后才会保存。";
+  }
+}
+
+function loadFbModes(preferToken) {
+  return api("GET", "api/fb/modes").then(function (r) {
+    fbModeOptions = r.modes || [];
+    var sel = document.getElementById("set-fb-mode");
+    var old = preferToken || sel.value;
+    sel.innerHTML = "";
+    fbModeOptions.forEach(function (m) {
+      var opt = document.createElement("option");
+      opt.value = m.token;
+      var prefix = (!m.system && m.connector) ? (m.connector + " · ") : "";
+      opt.disabled = m.supported === false;
+      opt.textContent = prefix + m.label + (m.preferred ? "（显示器首选）" : "") +
+        (m.current ? "（当前）" : "") + (m.supported === false ? "（超出渲染上限）" : "");
+      sel.appendChild(opt);
+    });
+    var tokens = fbModeOptions.map(function (m) { return m.token; });
+    var current = r.status && r.status.current_token;
+    if (old && tokens.indexOf(old) >= 0) sel.value = old;
+    else if (current && tokens.indexOf(current) >= 0) sel.value = current;
+    else if (r.preferred_token) sel.value = r.preferred_token;
+    renderFbModeState(r.status || {});
+  }).catch(function (e) {
+    fbModeOptions = [];
+    var msg = document.getElementById("fb-mode-status");
+    msg.textContent = e.message || "无法读取原生分辨率列表（请先启用显示器输出并保存）";
+    renderFbModeState({ error: msg.textContent });
+  });
+}
+
+function testSelectedFbMode() {
+  var token = document.getElementById("set-fb-mode").value;
+  if (!token || fbModeBusy) return;
+  fbModeBusy = true;
+  renderFbModeState();
+  api("POST", "api/fb/mode/test", { token: token }).then(function (r) {
+    fbModeBusy = false;
+    renderFbModeState(r.status);
+    toast("分辨率测试已开始，请查看物理屏幕", true);
+  }).catch(function (e) {
+    fbModeBusy = false;
+    renderFbModeState({ error: e.message });
+    toast(e.message, false);
+  });
+}
+
+function confirmTestedFbMode() {
+  if (fbModeBusy) return;
+  fbModeBusy = true;
+  renderFbModeState();
+  api("POST", "api/fb/mode/confirm", {}).then(function (r) {
+    fbModeBusy = false;
+    renderFbModeState(r.status);
+    toast("已保留屏幕分辨率", true);
+    loadFbModes();
+    api("GET", "api/fb/info").then(function (d) { fbInfo = d.fb; renderFbInfo(fbInfo); });
+  }).catch(function (e) {
+    fbModeBusy = false;
+    renderFbModeState({ error: e.message });
+    toast(e.message, false);
+  });
+}
+
+function cancelTestedFbMode() {
+  if (fbModeBusy) return;
+  fbModeBusy = true;
+  renderFbModeState();
+  api("POST", "api/fb/mode/cancel", {}).then(function (r) {
+    fbModeBusy = false;
+    renderFbModeState(r.status);
+    toast("已恢复原分辨率", true);
+    loadFbModes();
+  }).catch(function (e) {
+    fbModeBusy = false;
+    renderFbModeState({ error: e.message });
+    toast(e.message, false);
+  });
 }
 
 /* ---------------- 模组 ---------------- */
@@ -665,6 +773,18 @@ function bindUI() {
   document.getElementById("set-inches").addEventListener("change", function () {
     state.screen_inches = parseFloat(this.value) || 0;
   });
+  document.getElementById("fb-mode-test").addEventListener("click", testSelectedFbMode);
+  document.getElementById("fb-mode-confirm").addEventListener("click", confirmTestedFbMode);
+  document.getElementById("fb-mode-cancel").addEventListener("click", cancelTestedFbMode);
+  setInterval(function () {
+    if (fbModeStatus && fbModeStatus.pending) renderFbModeState(null, true);
+  }, 500);
+  setInterval(function () {
+    if (fbModeBusy || !fbModeStatus || !fbModeStatus.pending) return;
+    api("GET", "api/fb/mode/status").then(function (r) {
+      if (r.ok) renderFbModeState(r.status);
+    }).catch(function () {});
+  }, 1500);
   document.getElementById("mod-calendar").addEventListener("change", function () {
     state.modules.calendar = this.checked;
   });
@@ -779,7 +899,9 @@ function boot() {
     fbInfo = data.fb;
     renderFbInfo(fbInfo);
     restartPreviewTimer();
+    if (data.fb && data.fb.display) renderFbModeState(data.fb.display);
   }).catch(function () { fbInfo = null; });
+  loadFbModes();
 
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") {

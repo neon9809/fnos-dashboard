@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "「状态监视」采用 MIT + NO CLAUDE License（MITNC-1.0）。安装前请阅读安装包中的 LICENSE 全文，也可访问 github.com/neon9809/fnos-dashboard/blob/v0.4.0/LICENSE。"
+        "helpText": "「状态监视」采用 MIT + NO CLAUDE License（MITNC-1.0）。安装前请阅读安装包中的 LICENSE 全文，也可访问 github.com/neon9809/fnos-dashboard/blob/v0.4.1/LICENSE。"
       },
       {
         "type": "text",

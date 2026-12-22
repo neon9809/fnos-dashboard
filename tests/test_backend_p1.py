@@ -365,6 +365,7 @@ class StatsSemanticsTest(unittest.TestCase):
             t = stats._temps()
 
         self.assertEqual(c2["usage"], 50.0)
+        self.assertEqual(c2["cores"], [50.0])
         self.assertEqual(c2["freqs"], [2400.0])
         self.assertIsNone(t["cpu_temp"])
         self.assertEqual(t["sensors"][0]["chip"], "nvme")

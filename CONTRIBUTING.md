@@ -12,7 +12,8 @@ fnOS 设备
 │   ├── dash_stats.py     /proc 采集（CPU/内存/磁盘/网络/温度）
 │   ├── dash_modules.py   日历 / 天气（Open-Meteo + 和风）/ .neon-dash 扩展模组
 │   └── dash_http.py      HTTP API / 静态页 / fb 渲染进程管理 / 帧预览
-├── fb_render.py          显示器渲染器：拉取 API → 绘制 /dev/fb0
+├── fb_render.py          显示器渲染器：拉取 API → 通过显示控制器写入 fb0 或 DRM buffer
+├── fb_kms.py / fb_modes.py  libdrm 原生模式与 dumb buffer / 切换事务、15 秒回滚与本地 IPC
 ├── neon_crypto.py        .neon-dash ed25519 签名验证（纯标准库）
 ├── app/web/              前端：面板（app.js）+ 设置页（settings.js），原生 JS 无构建
 ├── app/ui/               桌面入口（统一网关 app.sock + 局域网端口）
@@ -53,11 +54,14 @@ python3 app/bin/dashboard.py --host 127.0.0.1 --allow-loopback-admin --port 8199
   非可信请求敏感字段必须经 `_public_cfg` 掩码。
 - **渲染进程管理**：`fb_restart_needed(prev, cur)` 为值比较语义——只有
   `fb_enabled / fb_rotate / screen_inches` 真变化才重启渲染进程，其余配置一律热加载
-  （渲染器每秒轮询配置）。新增「需重启」字段前先考虑能否热加载。
+  （渲染器每秒轮询配置）。新增「需重启」字段前先考虑能否热加载。`fb_output_mode` 刻意不在此列：
+  它只能由显示模式确认接口在校验 pending 状态后写入，不能触发进程重启或普通保存热加载。
 
 ### 显示器渲染
 
 - `app/bin/fb_native.py` 按架构选择程序，生成轮播列表，校验返回的帧长和读写超时，并把 NaN / Infinity 归为未知后再发给渲染器。`fb_render.py` 独立拉取模组数据，控制重启和写屏；显示方向的旋转由 Rust 输出整帧。
+- 原生分辨率功能由 `fb_kms.py`（libdrm 原生 mode 枚举、dumb buffer 与 `drmModeSetCrtc`）和 `fb_modes.py`（指纹 token、15 秒单调时钟回滚、确认事务、私有目录 Unix socket）负责。**只允许选择 libdrm 当前返回的原生 mode**，不要加入 CVT/MR 等自定义 modeline 生成或 `fbset` 路径。预览优先取控制器最近完整渲染帧，不能假定 `/dev/fb0` 内容等于 DRM 屏幕画面。
+- `Config.update()` 默认拒绝直接修改 `fb_output_mode`，只有确认接口在校验 pending 测试后以内部参数写入。修改这部分时同步跑 `tests/test_fb_modes.py` 中的超时回滚、并发确认、回滚重试与权限测试。
 - 相册只收 JPG（不超过 2MB 和 3200 万像素）。上传校验与显示共用原生解码器，修改格式或上限时同步 `dash_http.py`、`fb_native.py`、`media.rs` 和设置页。
 - `native-renderer/THIRD-PARTY-NOTICES.md` 列出静态二进制链接的全部第三方库及许可全文，随包放在 `app/bin/native/`。改动 `Cargo.lock` 后要重新生成。
 - `native-renderer/src/dashboard.rs` 和 `dashboard/pages.rs` 描述页面，`layout.rs` 统一计算边界。添加卡片时在布局测试中覆盖窄屏、长中文、空数据和满载情况。
@@ -67,7 +71,7 @@ python3 app/bin/dashboard.py --host 127.0.0.1 --allow-loopback-admin --port 8199
 
 ### 前端（app/web/）
 - 原生 ES5 风格 JS，无构建步骤；改动后 `node --check` 校验语法。
-- 设置页保存载荷为**全量字段**，后端做白名单校验——新增字段需同步 `settings.js save()`。
+- 普通「保存并同步」载荷为固定白名单字段，新增普通配置字段需同步 `settings.js save()`。**例外**：`fb_output_mode` 不放进 `save()`，只能通过独立的模式测试/确认按钮与 `/api/fb/mode/*` 接口走确认事务。
 
 ### 模组（neon-dash/）
 - 规范见 [neon-dash/MODULE_SPEC.md](neon-dash/MODULE_SPEC.md)；`get_payload(config)` 返回
@@ -98,8 +102,8 @@ bash build.sh --arch all --nosign              # 双架构本地测试包
 ```
 
 正式发布流程（维护者）：
-1. 同步 `manifest` 的 `version` 和 `app/bin/dash_config.py` 的 `APP_VERSION`。在 `CHANGELOG.md` 写入本版变更，将升级要点写入 `manifest` 的单行 `changelog`。
-2. 推送与版本一致的 `vX.Y.Z` 或 `beta-X.Y.Z` 标签。正式版也可以用 `release: vX.Y.Z [release-fpk]` 作为合并到 `main` 的提交首行，由 CI 在校验通过后创建标签。详见[构建指南](docs/打包上架指南.md)。
+1. 同步 `manifest` 的 `version` 和 `app/bin/dash_config.py` 的 `APP_VERSION`。在 `CHANGELOG.md` 写入本版变更（CI 会提取对应 `## X.Y.Z` 章节作为 Release Notes），将升级要点写入 `manifest` 的单行 `changelog`（必须以版本号开头）；商店简介/README 类展示内容同步到 `manifest.desc`（官方 manifest 没有独立 `readme` 字段），仓库文档同步更新 `README.md`。涉及安装许可链接时同步 `wizard/install` 的版本 tag。
+2. 正式版推荐用 `release: vX.Y.Z [release-fpk]` 作为合并到 `main` 的提交首行并推送 `main`，由 CI 在校验、签名包构建与 `--require-signed` 验证通过后自动创建 `vX.Y.Z` 标签和 GitHub Release。**采用这种方式时不要再手动推同名标签**，否则两个发布任务会并发冲突。备选的原流程是直接推送标签（二选一）。详见[构建指南](docs/打包上架指南.md)。
 3. CI（`.github/workflows/fpk-release.yml`）自动：冒烟测试 → 图标 → 模组签名 →
    fpk 打包 → 结构校验 → 附着到 GitHub Release。
 

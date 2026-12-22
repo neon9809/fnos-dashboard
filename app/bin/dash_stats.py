@@ -118,7 +118,7 @@ class Stats:
                 usage = (1.0 - (idle - self._cpu_last[1]) / d_tot) * 100.0
         self._cpu_last = (tot, idle)
         for idx in sorted(cores):
-            ci, ct = _cpu_totals(cores[idx])
+            ct, ci = _cpu_totals(cores[idx])
             prev = self._core_last.get(idx)
             if prev and (ct - prev[0]) > 0:
                 u = (1.0 - (ci - prev[1]) / (ct - prev[0])) * 100.0

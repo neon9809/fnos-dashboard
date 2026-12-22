@@ -36,9 +36,14 @@ fi
 # 升级可能覆盖应用文件：重写 udev 规则，确保权限模型为 video 组 0660（旧版为 0666）
 if [ "$(id -u)" = "0" ] && [ -e /dev/fb0 ]; then
     RULE="/etc/udev/rules.d/99-fnos-dashboard-fb.rules"
-    echo 'SUBSYSTEM=="graphics", KERNEL=="fb*", GROUP="video", MODE="0660"' \
-        > "$RULE" 2>/dev/null || true
+    {
+        echo 'SUBSYSTEM=="graphics", KERNEL=="fb*", GROUP="video", MODE="0660"'
+        echo 'SUBSYSTEM=="drm", KERNEL=="card*", GROUP="video", MODE="0660"'
+    } > "$RULE" 2>/dev/null || true
     udevadm control --reload-rules 2>/dev/null || true
+    udevadm trigger --subsystem-match=drm --subsystem-match=graphics 2>/dev/null || true
+    chgrp video /dev/fb0 /dev/dri/card* 2>/dev/null || true
+    chmod 660 /dev/fb0 /dev/dri/card* 2>/dev/null || true
 fi
 
 if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME}" ]; then
