@@ -2,6 +2,7 @@ name: FPK Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
       - 'beta-[0-9]+.[0-9]+.[0-9]+*'
@@ -17,6 +18,8 @@ env:
 
 jobs:
   build_fpk:
+    # Only an explicitly marked main commit may create a release without a pre-existing tag.
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || contains(github.event.head_commit.message, '[release-fpk]')
     runs-on: ubuntu-latest
     steps:
       - name: 检出仓库
@@ -29,6 +32,29 @@ jobs:
 
       - name: 安装 Pillow（图标渲染 + 冒烟测试）
         run: python3 -m pip install --upgrade pillow
+
+      - name: 校验 main 发布请求并提取本版更新日志
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: main_release
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          ver="$(sed -n 's/^version=//p' manifest)"
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "${COMMIT_MESSAGE%%$'\n'*}" == "release: v$ver [release-fpk]" ]]
+          python3 - "$ver" "$RUNNER_TEMP/release.md" <<'PY'
+          from pathlib import Path
+          import re, sys
+          ver, output = sys.argv[1:]
+          sections = re.split(r"^## ", Path("CHANGELOG.md").read_text(), flags=re.M)
+          notes = next((s.partition("\n")[2].strip() for s in sections[1:]
+                        if s.split()[0] == ver), "")
+          if not notes:
+              sys.exit("CHANGELOG.md 缺少本版更新日志")
+          Path(output).write_text(notes + "\n")
+          PY
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
 
       - name: 校验 tag 与 manifest 版本一致
         if: startsWith(github.ref, 'refs/tags/')
@@ -135,6 +161,7 @@ jobs:
         run: |
           set -e
           curl -fsSL -o /tmp/fnpack https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+          echo 'f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269  /tmp/fnpack' | sha256sum -c -
           chmod +x /tmp/fnpack
           /tmp/fnpack --help | head -3
 
@@ -151,6 +178,7 @@ jobs:
           export PATH="/tmp:$PATH"
           VER="$(grep -E '^version=' manifest | head -1 | cut -d= -f2 | tr -d '[:space:]')"
           KEY_FILE=""; CRT_FILE=""; NDASH_KEY_FILE=""
+          trap 'rm -f -- "$KEY_FILE" "$CRT_FILE" "$NDASH_KEY_FILE"' EXIT
           SIGN_FLAGS=""
           if [ -n "$FPK_SIGNING_KEY" ] && [ -n "$FPK_SIGNING_CERT" ]; then
             KEY_FILE="$(mktemp)"; CRT_FILE="$(mktemp)"
@@ -158,6 +186,9 @@ jobs:
             printf '%s' "$FPK_SIGNING_KEY" > "$KEY_FILE"
             printf '%s' "$FPK_SIGNING_CERT" > "$CRT_FILE"
             export FPK_KEY="$KEY_FILE" FPK_CERT="$CRT_FILE"
+          elif [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_EVENT_NAME:$GITHUB_REF" == push:refs/heads/main ]]; then
+            echo "::error::正式发布需要 FPK_SIGNING_KEY 和 FPK_SIGNING_CERT"
+            exit 1
           else
             echo "::warning::未配置 secrets.FPK_SIGNING_KEY / FPK_SIGNING_CERT，产出未签名包（仅本地调试；可自行分别签名）"
             SIGN_FLAGS="--nosign"
@@ -171,7 +202,6 @@ jobs:
           for a in x86 arm; do
             bash build.sh --arch "$a" $SIGN_FLAGS
           done
-          rm -f "$KEY_FILE" "$CRT_FILE" "$NDASH_KEY_FILE"
           ls -lh dist/*.fpk
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
@@ -179,8 +209,12 @@ jobs:
         run: |
           python3 - <<'PY'
           import hashlib, io, json, os, re, tarfile
+          from pathlib import Path
 
           ver = "${{ steps.build.outputs.ver }}"
+          changes = next(line.split("=", 1)[1] for line in Path("manifest").read_text().splitlines()
+                         if line.startswith("changelog="))
+          assert changes.startswith(ver), "请同步更新 manifest 中的 changelog"
           # 自研 pack_fpk 兼容 checksum 行；fnpack 使用 META-INF/
           appname = "com.fnos.dashboard"
           for label, arch in (("x86_64", "x86_64"), ("arm64", "aarch64")):
@@ -194,6 +228,7 @@ jobs:
                   assert must in names, "%s 缺少成员: %s" % (fpk, must)
               mf = t.extractfile("manifest").read().decode()
               assert re.search(r"(?m)^version\s*=\s*%s\b" % re.escape(ver), mf), mf[:200]
+              assert re.search(r"(?m)^changelog\s*=\s*(.+)$", mf).group(1) == changes
               want_platform = "x86" if arch == "x86_64" else "arm"
               assert re.search(r"(?m)^platform\s*=\s*%s\b" % want_platform, mf), \
                   "%s platform 应为 %s" % (fpk, want_platform)
@@ -235,6 +270,14 @@ jobs:
               print("OK", fpk, want_platform, binary)
           PY
 
+      - name: 验证正式签名包并运行双架构轮播测试
+        if: steps.main_release.outputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python3 tools/verify_native_fpk.py dist/*_x86_64.fpk --platform x86 --require-signed --e2e
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          python3 tools/verify_native_fpk.py dist/*_arm64.fpk --platform arm --require-signed --qemu-aarch64 qemu-aarch64
+
       - name: 生成校验和
         run: |
           cd dist
@@ -245,8 +288,25 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fnos-dashboard-${{ github.ref_name }}
-          path: dist/*.fpk
+          path: |
+            dist/*.fpk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
+
+      - name: 为已验证的 main 提交创建标签并发布签名包
+        if: steps.main_release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.main_release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          refs="$(git ls-remote --refs --tags origin "refs/tags/$TAG")"
+          if [[ -n "$refs" ]]; then
+            echo "::error::$TAG 已存在，停止发布以免覆盖已有版本"
+            exit 1
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/release.md" dist/com.fnos.dashboard_*.fpk dist/SHA256SUMS.txt
 
       - name: 附着到 GitHub Release
         if: startsWith(github.ref, 'refs/tags/')

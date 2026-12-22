@@ -98,8 +98,8 @@ bash build.sh --arch all --nosign              # 双架构本地测试包
 ```
 
 正式发布流程（维护者）：
-1. 更新 `manifest` 的 `version` 与 `changelog`（时间倒序，一行一版）。
-2. 提交并打 tag：正式版 `vX.Y.Z`（CI 也接受 `beta-X.Y.Z`），tag 必须与 `version` 一致。
+1. 同步 `manifest` 的 `version` 和 `app/bin/dash_config.py` 的 `APP_VERSION`。在 `CHANGELOG.md` 写入本版变更，将升级要点写入 `manifest` 的单行 `changelog`。
+2. 推送与版本一致的 `vX.Y.Z` 或 `beta-X.Y.Z` 标签。正式版也可以用 `release: vX.Y.Z [release-fpk]` 作为合并到 `main` 的提交首行，由 CI 在校验通过后创建标签。详见[构建指南](docs/打包上架指南.md)。
 3. CI（`.github/workflows/fpk-release.yml`）自动：冒烟测试 → 图标 → 模组签名 →
    fpk 打包 → 结构校验 → 附着到 GitHub Release。
 

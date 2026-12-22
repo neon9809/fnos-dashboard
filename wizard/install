@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "「状态监视」基于 MIT 许可证开源（github.com/neon9809/fnos-dashboard，仓库内附 LICENSE 全文）：允许自由使用、复制、修改与再分发；软件按「现状」提供，不含任何明示或暗示的担保。安装即表示您同意上述许可条款。"
+        "helpText": "「状态监视」采用 MIT + NO CLAUDE License（MITNC-1.0）。安装前请阅读安装包中的 LICENSE 全文，也可访问 github.com/neon9809/fnos-dashboard/blob/v0.4.0/LICENSE。"
       },
       {
         "type": "text",

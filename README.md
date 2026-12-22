@@ -3,7 +3,23 @@
 为飞牛 fnOS 打造的开源系统状态监视应用：**Web 只读面板**（局域网浏览器）+ **显示器直出**
 （HDMI/VGA 帧缓冲，无需键鼠）+ **可扩展的用量模组系统**。遵循 FPK 规范打包（`appname=com.fnos.dashboard`）。
 
-当前版本 **0.4.0**（`manifest` 的 `version` 与 `app/bin/dash_config.py` 的 `APP_VERSION` 保持一致）。0.4.0 起显示器由随包的 Rust 原生渲染器出图，不再内置浏览器。
+当前版本 **[0.4.0](CHANGELOG.md)**　·　[下载 AMD64 / ARM64 安装包](https://github.com/neon9809/fnos-dashboard/releases/tag/v0.4.0)
+
+## 0.4.0 的低占用显示模式
+
+给 NAS 接上 HDMI 或 VGA 显示器后，随包的 Rust 渲染器直接绘制画面，省去了在 NAS 上常驻的无头浏览器。中文字体随包提供，离线也能启动。系统、日历天气、用量拼卡、扩展模组和相册仍可完整轮播，局域网 Web 面板的访问方式保持不变。
+
+当只有时钟变化时，渲染器复用已经画好的页面。正向屏只需传输页头。旋转屏更新对应区域后输出整帧，照片无需每秒重新读取和解码。
+
+| 实测场景 | 结果 |
+| --- | --- |
+| AMD64 安装包 | 0.3.2 约 76.1 MiB，0.4.0 约 9.1 MiB，缩小约 88% |
+| 800×600 开启直出并读取预览 | 后端、显示驱动和 Rust 渲染器合计占用约 55 MiB 内存（PSS） |
+| 1920×1080 正向屏，只刷新时钟 | 进程间传输量从整帧的 8,294,400 字节降至 706,560 字节，减少约 91.5% |
+
+数据来自 AMD64 签名测试包在 Linux 模拟帧缓冲上的测试。内存为一次采样，实际占用随分辨率、图片和模组变化。[查看测试方法与验收清单](native-renderer/ACCEPTANCE.md)
+
+**从 0.3.2 升级**　原有 PNG / WebP 照片升级时保留，但不再显示。需要继续展示时，请将照片转为 JPG 后重新上传，单张不超过 2 MB 和 3200 万像素。
 
 ---
 
@@ -58,7 +74,7 @@
 - `album_mode`：`filler`（只补 Plan 拼卡页的空半页，默认）/ `page`（独立整屏页）/ `both`
 
 ### 安装 / 配置 / 卸载向导
-- **安装**：MIT 许可展示、服务端口（`service_port=${wizard_port}`，默认 8199）、主题、面板刷新间隔、轮换间隔、温度单位、显示器输出开关
+- **安装**：[MITNC-1.0 许可证](LICENSE)说明、服务端口（`service_port=${wizard_port}`，默认 8199）、主题、面板刷新间隔、轮换间隔、温度单位、显示器输出开关
 - **配置**：主题 / 刷新 / 轮换 / 温度单位 / 显示器输出
 - **卸载**：数据处理「保留数据（默认）｜清除全部数据（配置 / 模组 / 相册 / 日志）」
 
@@ -132,8 +148,7 @@ python3 tools/verify_native_fpk.py dist/*_all.fpk --e2e --output dist/installed
 
 [飞牛 manifest 规范](https://developer.fnnas.com/docs/core-concepts/manifest/) 对 `platform=all` 有架构相关二进制限制。商店构建可使用 `--arch x86` 和 `--arch arm`。详见[构建指南](docs/打包上架指南.md)和[原生渲染验收清单](native-renderer/ACCEPTANCE.md)。
 
-CI（`.github/workflows/fpk-release.yml`）：推 `vX.Y.Z` 标签（须与 `manifest` 版本一致）或手动触发；
-Secrets：`FPK_SIGNING_KEY` / `FPK_SIGNING_CERT`（证书，不配只出未签名包）、`NDASH_SIGNING_KEY`（可选）。
+正式发布按架构提供两个签名安装包。触发方式与证书配置见[构建指南](docs/打包上架指南.md)。
 
 本地预览（无需 fnOS）：`python3 app/bin/dashboard.py --host 127.0.0.1 --port 8199 --web app/web --allow-loopback-admin`
 - fnOS 安装后桌面只有「**状态监视设置**」图标（管理员）；面板用 `http://<NAS>:<端口>/` 直接看
