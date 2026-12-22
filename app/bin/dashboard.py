@@ -38,7 +38,6 @@ import dash_http
 import dash_modules
 import dash_proc
 import dash_stats
-import fb_render
 
 
 class UnixThreadingHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -115,8 +114,6 @@ def main():
     dash_http.Handler.http_port = args.port
     # 默认不把 TCP 回环当作管理员：本地开发需显式 --allow-loopback-admin 或设置管理密码
     dash_http.Handler.allow_loopback_admin = bool(args.allow_loopback_admin)
-    # 实体屏只读相册令牌（0600）；渲染页通过一次性查询参数换取 HttpOnly Cookie
-    dash_http.ensure_renderer_token(var_dir)
 
     app_name = os.environ.get("TRIM_APPNAME", "com.fnos.dashboard")
     # 网关前缀：cmd/main 统一注入（TRIM_GATEWAY_PREFIX）；未注入时按官方规则
@@ -128,31 +125,6 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), dash_http.Handler)
     server.daemon_threads = True
     server.gateway_prefix = gateway_prefix
-
-    # 内置渲染内核（Obscura）：应用启动即在后台校验并解包 FPK 内的归档，
-    # 进度写 var/boot_state.json（设置页实时可见），不依赖显示器开关
-    import threading as _threading
-    var_dir_for_kernel = args.var
-
-    def _ensure_renderer_task():
-        var_dir = var_dir_for_kernel   # 与 dash_http.var_dir 严格同源（args.var）
-        cfgd = cfg.get()
-        if not cfgd.get("fb_enabled") or not os.path.exists("/dev/fb0"):
-            fb_render.write_boot_state(var_dir, "idle", 0)
-            return
-        fb_render.write_boot_state(var_dir, "probe", 0)
-        try:
-            with dash_proc.instance_lock(var_dir, "obscura-ensure"):
-                binp = fb_render.ensure_obscura(
-                    var_dir, progress=lambda st, p:
-                    fb_render.write_boot_state(var_dir, st, p))
-            print("[dashboard] 渲染内核就绪：%s" % binp, flush=True)
-        except Exception as e:
-            fb_render.write_boot_state(
-                var_dir, "unsupported" if "架构" in str(e) else "error",
-                0, str(e)[:100])
-            print("[dashboard] 渲染内核初始化失败：%r" % e, flush=True)
-    _threading.Thread(target=_ensure_renderer_task, daemon=True).start()
 
     # 统一网关监听：TRIM_APPDEST/app.sock（fnOS 校验登录态后转发并注入用户 Header）
     unix_server = None
@@ -233,7 +205,6 @@ def main():
     threading.Thread(target=_watchdog, daemon=True).start()
 
     # 渲染进程看门狗：fb_enabled 且 /dev/fb0 存在时，本实例渲染进程不在就自动拉起；
-    # 解包/探测中或架构不匹配时不空转补拉。
     def _fb_liveness():
         while True:
             time.sleep(15)
@@ -244,15 +215,6 @@ def main():
                 alive = bool(dash_proc.owned_pids(
                     var_dir, "fb", dash_http.fb_bin_path()))
                 if alive:
-                    continue
-                boot = {}
-                try:
-                    with open(os.path.join(var_dir, "boot_state.json"), "r",
-                              encoding="utf-8") as fh:
-                        boot = json.load(fh)
-                except (OSError, ValueError):
-                    pass
-                if boot.get("stage") in ("unsupported", "extract", "probe"):
                     continue
                 print("[fnos-dashboard] fb_render 不在运行，自动拉起",
                       flush=True)

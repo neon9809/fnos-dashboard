@@ -35,6 +35,17 @@ import fb_render
 import neon_crypto
 
 
+NATIVE_BINARY = os.environ.get("NATIVE_TEST_BINARY") or os.path.join(
+    ROOT, "native-renderer", "target", "release", "fnos-native-renderer")
+
+
+def _jpeg(color):
+    from PIL import Image
+    data = io.BytesIO()
+    Image.new("RGB", (80, 60), color).save(data, "JPEG")
+    return data.getvalue()
+
+
 def _free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -259,43 +270,89 @@ class ExtPayloadContractTests(_HandlerServer):
 
 
 class PhotoAndBootTests(_HandlerServer):
-    def test_renderer_token_reads_album_without_admin(self):
+    def test_album_is_admin_only_and_old_renderer_token_is_gone(self):
         pdir = os.path.join(self.var, "photos")
         os.makedirs(pdir)
-        png = b"\x89PNG\r\n\x1a\n" + b"IMGDATA"
-        with open(os.path.join(pdir, "current.png"), "wb") as f:
-            f.write(png)
-        tok = dash_http.ensure_renderer_token(self.var)
+        jpg = b"\xff\xd8\xff" + b"IMGDATA"
+        with open(os.path.join(pdir, "current.jpg"), "wb") as f:
+            f.write(jpg)
         # 未认证不可读相册
         st, _, _ = self._req("GET", "/api/photos/current", admin=False, raw=True)
         self.assertEqual(st, 403)
-        # 渲染器令牌（头方式）可读，同时不获得管理能力
-        st, body, _ = self._req("GET", "/api/photos/current", admin=False,
-                                headers={"X-FB-Token": tok}, raw=True)
+        # 旧版渲染页用的令牌（头或 Cookie）与页面本身都已移除，不再授予任何访问
+        tok = "f" * 48
+        st, _, _ = self._req("GET", "/api/photos/current", admin=False,
+                             headers={"X-FB-Token": tok}, raw=True)
+        self.assertEqual(st, 403)
+        st, _, rh = self._req("GET", "/api/photos/current", admin=False,
+                              headers={"Cookie": "fb_renderer=%s" % tok}, raw=True)
+        self.assertEqual(st, 403)
+        self.assertNotIn("set-cookie", rh)
+        st, _, _ = self._req("GET", "/fb?fb_token=%s" % tok, admin=False, raw=True)
+        self.assertEqual(st, 404)
+        self.assertFalse(hasattr(dash_http, "ensure_renderer_token"))
+        # 管理员照常可读
+        st, body, _ = self._req("GET", "/api/photos/current", admin=True, raw=True)
         self.assertEqual(st, 200)
-        self.assertEqual(body, png)
-        st, info, _ = self._req("GET", "/api/photos/info", admin=False,
-                                headers={"X-FB-Token": tok})
+        self.assertEqual(body, jpg)
+        st, info, _ = self._req("GET", "/api/photos/info", admin=True)
         self.assertEqual(st, 200)
         self.assertTrue(info["exists"])
-        st, _, _ = self._req("GET", "/api/settings", admin=False,
-                             headers={"X-FB-Token": tok})
-        self.assertEqual(st, 403)
-        # 页面一次性 token 换 HttpOnly Cookie，之后 Cookie 也可读相册
-        st, body, rh = self._req("GET", "/fb?fb_token=%s" % tok, admin=False, raw=True)
-        self.assertEqual(st, 200)
-        self.assertIn("fb_renderer=%s" % tok, rh.get("set-cookie", ""))
-        st, body, _ = self._req("GET", "/api/photos/current", admin=False,
-                                headers={"Cookie": "fb_renderer=%s" % tok}, raw=True)
-        self.assertEqual(st, 200)
-        self.assertEqual(body, png)
-        # 错误 token 不设 Cookie
-        st, _, rh = self._req("GET", "/fb?fb_token=wrong", admin=False, raw=True)
-        self.assertNotIn("set-cookie", rh)
 
-    def test_photo_concurrent_uploads_leave_exactly_one_image(self):
-        jpg = b"\xff\xd8\xff" + b"J" * 200
-        png = b"\x89PNG\r\n\x1a\n" + b"P" * 200
+    @unittest.skipUnless(os.path.isfile(NATIVE_BINARY), "build native-renderer with cargo build --release")
+    @mock.patch.object(dash_http.fb_native, "native_binary", return_value=NATIVE_BINARY)
+    def test_photo_upload_accepts_jpeg_up_to_2mb_only(self, _binary):
+        pdir = os.path.join(self.var, "photos")
+        os.makedirs(pdir)
+        # 旧版本留下的 PNG 不再被当作相册图片，也不会被删除
+        with open(os.path.join(pdir, "current.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"OLD")
+        st, info, _ = self._req("GET", "/api/photos/info", admin=True)
+        self.assertFalse(info["exists"])
+        limit = 2 * 1024 * 1024
+        st, body, _ = self._req("POST", "/api/photos/upload?ext=JPEG",
+                             body=_jpeg("blue").ljust(limit, b"\x00"))
+        self.assertTrue(body.get("ok"), body)
+        target = os.path.join(pdir, "current.jpg")
+        self.assertEqual(os.path.getsize(target), limit)
+        with open(target, "rb") as f:
+            before = f.read()
+        for ext, data, err in (("jpg", before[:24], "无法解码"),
+                               ("jpg", _jpeg("blue")[:-2], "无法解码"),
+                               ("jpg", b"\xff\xd8\xff" + b"\x00" * limit, "2MB"),
+                               ("jpg", b"\xff\xd8\xff" + b"\x00" * (limit + 4096), "2MB"),
+                               ("png", b"\x89PNG\r\n\x1a\n" + b"P" * 10, "JPG 格式"),
+                               ("webp", b"RIFF\x00\x00\x00\x00WEBP", "JPG 格式"),
+                               ("jpg", b"GIF89a" + b"\x00" * 10, "JPG 格式")):
+            st, body, _ = self._req("POST", "/api/photos/upload?ext=" + ext, body=data)
+            self.assertEqual(st, 400, ext)
+            self.assertFalse(body.get("ok"))
+            self.assertIn(err, body["error"])
+        with open(target, "rb") as f:                # 被拒的上传不改动旧图
+            self.assertEqual(f.read(), before)
+        # 成功的上传会把其它格式的残留文件一并清理
+        st, body, _ = self._req("POST", "/api/photos/upload?ext=jpg", body=_jpeg("red"))
+        self.assertTrue(body.get("ok"), body)
+        self.assertEqual(os.listdir(pdir), ["current.jpg"])
+
+    def test_photo_validator_failure_keeps_current_photo(self):
+        pdir = os.path.join(self.var, "photos")
+        os.makedirs(pdir)
+        target = os.path.join(pdir, "current.jpg")
+        with open(target, "wb") as f:
+            f.write(b"previous")
+        for exc in (FileNotFoundError(), subprocess.TimeoutExpired("renderer", 15)):
+            with mock.patch.object(dash_http.fb_native.subprocess, "run", side_effect=exc):
+                st, body, _ = self._req("POST", "/api/photos/upload?ext=jpg", body=b"\xff\xd8\xffNEW")
+                self.assertEqual(st, 400)
+                self.assertIn("校验失败", body["error"])
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), b"previous")
+
+    @unittest.skipUnless(os.path.isfile(NATIVE_BINARY), "build native-renderer with cargo build --release")
+    @mock.patch.object(dash_http.fb_native, "native_binary", return_value=NATIVE_BINARY)
+    def test_photo_concurrent_uploads_leave_exactly_one_image(self, _binary):
+        first, second = _jpeg("red"), _jpeg("green")
         for i in range(8):
             res = []
             barrier = threading.Barrier(2)
@@ -305,16 +362,17 @@ class PhotoAndBootTests(_HandlerServer):
                 res.append(self._req("POST", "/api/photos/upload?ext=" + ext,
                                      body=data, raw=False)[1])
 
-            t1 = threading.Thread(target=up, args=("jpg", jpg))
-            t2 = threading.Thread(target=up, args=("png", png))
+            t1 = threading.Thread(target=up, args=("jpg", first))
+            t2 = threading.Thread(target=up, args=("jpeg", second))
             t1.start(); t2.start(); t1.join(5); t2.join(5)
+            self.assertEqual(len(res), 2)
             self.assertTrue(all(r.get("ok") for r in res), res)
             pdir = os.path.join(self.var, "photos")
             files = [n for n in os.listdir(pdir) if n.startswith("current.")]
-            self.assertEqual(len(files), 1, "iteration %d lost photo: %r" % (i, files))
-            with open(os.path.join(pdir, files[0]), "rb") as f:
+            self.assertEqual(files, ["current.jpg"], "iteration %d" % i)
+            with open(os.path.join(pdir, "current.jpg"), "rb") as f:
                 data = f.read()
-            self.assertIn(data, (jpg, png))
+            self.assertIn(data, (first, second))
 
     def test_boot_ready_requires_first_frame(self):
         script = os.path.join(self.tmp, "fb_render_dummy.py")
@@ -325,6 +383,7 @@ class PhotoAndBootTests(_HandlerServer):
             time.sleep(0.2)
             dash_proc.write_proc_meta(self.var, "fb", proc.pid, script)
             boot = os.path.join(self.var, "boot_state.json")
+            # 原生渲染器没有「页面就绪」阶段：未写出首帧一律算启动中
             with open(boot, "w") as f:
                 json.dump({"stage": "ready", "pct": 100, "pid": proc.pid,
                            "ts": time.time()}, f)
@@ -332,7 +391,7 @@ class PhotoAndBootTests(_HandlerServer):
                 st, body, _ = self._req("GET", "/api/fb/boot")
                 self.assertEqual(st, 200)
                 self.assertTrue(body["renderer"])
-                self.assertEqual(body["state"], "page-ready")
+                self.assertEqual(body["state"], "starting")
                 with open(boot, "w") as f:
                     json.dump({"stage": "first-frame", "pct": 100,
                                "pid": proc.pid, "ts": time.time()}, f)
@@ -521,10 +580,10 @@ class ProcessIdentityAndMainTests(unittest.TestCase):
                 "import fb_render, dash_proc\n"
                 "var = %r\n"
                 "br = subprocess.Popen([sys.executable, %r], start_new_session=True)\n"
-                "dash_proc.write_group_meta(var, 'obscura', br.pid)\n"
+                "dash_proc.write_group_meta(var, 'test-worker', br.pid)\n"
                 "class D:\n"
                 "    def close(self):\n"
-                "        dash_proc.cleanup_group(var, 'obscura')\n"
+                "        dash_proc.cleanup_group(var, 'test-worker')\n"
                 "        open(%r, 'w').write('closed')\n"
                 "fb_render._register_driver(D())\n"
                 "fb_render._install_stop_handlers()\n"
@@ -635,76 +694,6 @@ class RendererAndToolingTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_ensure_obscura_extracts_verified_archive_and_rejects_bad_meta(self):
-        import tarfile
-        app_dir = os.path.join(self.tmp, "app")
-        obdir = os.path.join(app_dir, "obscura")
-        os.makedirs(obdir)
-        archive = os.path.join(obdir, "obscura-x86_64-linux.tar.gz")
-        with tarfile.open(archive, "w:gz") as tf:
-            for name in ("obscura", "obscura-worker"):
-                data = ("#!/bin/sh\necho %s\n" % name).encode()
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                info.mode = 0o755
-                tf.addfile(info, io.BytesIO(data))
-            junk = b"x"
-            info = tarfile.TarInfo("../escape")
-            info.size = 1
-            tf.addfile(info, io.BytesIO(junk))
-        sha = fb_render._file_sha256(archive)
-        with open(os.path.join(obdir, "build.json"), "w") as f:
-            json.dump({"version": "0.2.9", "arch": "x86_64",
-                       "archive": "obscura-x86_64-linux.tar.gz", "sha256": sha}, f)
-        var = os.path.join(self.tmp, "var")
-        prog = []
-        with mock.patch.object(fb_render, "app_root_dir", return_value=app_dir), \
-                mock.patch.object(fb_render, "host_arch", return_value="x86_64"):
-            binp = fb_render.ensure_obscura(
-                var, progress=lambda st, p: prog.append((st, p)))
-            self.assertTrue(os.path.isfile(binp))
-            self.assertTrue(os.access(binp, os.X_OK))
-            self.assertTrue(os.path.isfile(os.path.join(var, "obscura", "obscura-worker")))
-            self.assertFalse(os.path.exists(os.path.join(self.tmp, "escape")))
-            self.assertIn("browser-ready", [p[0] for p in prog])
-            # 快路径：已验证目录再次调用无需重新解包
-            prog.clear()
-            fb_render.ensure_obscura(var, progress=lambda st, p: prog.append((st, p)))
-            self.assertEqual(prog, [("browser-ready", 100)])
-            # 架构不匹配明确报错
-            with mock.patch.object(fb_render, "host_arch", return_value="aarch64"):
-                with self.assertRaises(RuntimeError) as cm:
-                    fb_render.ensure_obscura(var)
-                self.assertIn("架构", str(cm.exception))
-            # 摘要不匹配拒绝解包
-            with open(archive, "ab") as f:
-                f.write(b"tampered")
-            os.unlink(os.path.join(var, "obscura", ".ready.json"))
-            with self.assertRaises(RuntimeError) as cm:
-                fb_render.ensure_obscura(var)
-            self.assertIn("摘要", str(cm.exception))
-
-    def test_font_dirs_includes_bundled_and_system_fonts(self):
-        app_dir = os.path.join(self.tmp, "app")
-        fonts = os.path.join(app_dir, "fonts")
-        os.makedirs(fonts)
-        with mock.patch.object(fb_render, "app_root_dir", return_value=app_dir):
-            dirs = fb_render.font_dirs(None)
-        self.assertIn(os.path.abspath(fonts), dirs)
-
-    def test_obscura_driver_waiting_bad_ready_file_fails(self):
-        # 假二进制直接退出：不等满 20 秒，立刻报错并回收进程
-        fake = os.path.join(self.tmp, "obscura")
-        with open(fake, "w") as f:
-            f.write("#!/bin/sh\nexit 3\n")
-        os.chmod(fake, 0o755)
-        t0 = time.time()
-        with self.assertRaises(RuntimeError):
-            fb_render.ObscuraDriver(fake, "http://127.0.0.1/fb", 800, 600,
-                                    os.path.join(self.tmp, "o.log"),
-                                    var_dir=self.tmp)
-        self.assertLess(time.time() - t0, 5.0)
 
     def test_old_signed_package_with_pycache_installs_and_preinstall_is_idempotent(self):
         sec, pub = neon_crypto.keypair()

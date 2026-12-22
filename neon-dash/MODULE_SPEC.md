@@ -69,6 +69,8 @@ def get_payload(config: dict) -> dict:
 | `text` | str | 底部一行说明 |
 | `error` | str | 出现时整页渲染为错误态（模组内部抛异常时后端自动填充） |
 
+所有数值字段只接受**有限数字**或 `null`：NaN、Infinity、溢出或无法解析的字符串一律按未知处理，显示器上显示「--」。
+
 ### 额度窗口模组：windows schema v2（推荐）
 
 Token Plan 类模组（如 volc-plan / glm-plan / minimax-plan / kimi-plan）建议产出 `windows`
@@ -120,10 +122,11 @@ return {
 ## 6. 本地自测
 
 ```bash
-# 实时预览器：本地模拟显示器渲染（与 fb_render 同一套代码，所见即实机）
+# 先在仓库根目录编译与显示器共用的原生渲染器
+cargo build --release --locked --manifest-path native-renderer/Cargo.toml
 python3 neon-dash/preview.py          # http://127.0.0.1:8188
 #   - 「自定义模组」页支持 Payload JSON / mod.py 代码两种模式，编辑后自动重渲染
-#   - 可切主题 / 显示方向 / 屏幕尺寸（PPI），需要本地 PIL（pip3 install --user pillow）
+#   - 可切主题 / 显示方向 / 屏幕尺寸（PPI）
 
 python3 neon-dash/ndash.py pack your-module -o dist/your.neon-dash
 python3 neon-dash/ndash.py sign dist/your.neon-dash --key mykey.secret --signer you

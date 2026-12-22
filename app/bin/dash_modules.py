@@ -4,7 +4,7 @@
 
 - 内置模组：日历 / 天气（Open-Meteo 免费源 + 和风天气，统一 current/daily 模型）
 - 扩展模组（.neon-dash）：安装 / ed25519 签名验证 / 独立子进程加载执行
-- WMO_TEXT / WMO_EN 为 Open-Meteo 天气码正本，fb_render.py 亦从此导入
+- WMO_TEXT / WMO_EN 为 Open-Meteo 天气码正本
 """
 
 import calendar as _calendar
@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -55,15 +56,15 @@ _QW_TEXT_WMO = (
 
 
 def _num_or_none(v):
+    """数字或 None。NaN / Infinity / 溢出一律按未知处理：它们不是合法 JSON，
+    流到显示器会让整帧序列化失败，显示为「--」才是用户期望的结果。"""
     if isinstance(v, bool):
         return None
-    if isinstance(v, (int, float)):
-        return float(v)
     try:
-        s = str(v).strip()
-        return float(s) if s else None
-    except (TypeError, ValueError):
+        n = float(v) if isinstance(v, (int, float)) else float(str(v).strip() or "nan")
+    except (TypeError, ValueError, OverflowError):
         return None
+    return n if math.isfinite(n) else None
 
 
 def _int_or_none(v):
@@ -467,9 +468,9 @@ def normalize_ext_payload(data, mod_id):
     """输出契约规范化：保留 Plan 窗口全部展示字段与旧式二维 lines/bars。
 
     - windows 保留 label/pct/reset_at/remain_s/span_s/used/total/unit；
-      数值字段仅接受数字或 None（不把 0 当缺失）。
+      数值字段仅接受有限数字或 None（不把 0 当缺失）。
     - lines 规范为 [[str, str], ...]，bars 规范为 [[label, pct_or_None], ...]，
-      与 fb.html/pageLegacy、fb_render.page_ext、preview 的既有二维契约一致。
+      与原生显示器、preview 的既有二维契约一致。
     """
     if not isinstance(data, dict):
         return {"title": mod_id, "error": "模组返回格式无效"}

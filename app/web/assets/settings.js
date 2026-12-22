@@ -231,9 +231,6 @@ function renderFbInfo(info) {
   }
   var lines = [];
   lines.push("分辨率 <b>" + info.w + " × " + info.h + "</b> @ " + info.bpp + "bpp");
-  lines.push("中文渲染 PIL：" + (info.pil
-    ? '<span class="ok">已安装</span>'
-    : '<span class="bad">未安装</span>（apt install python3-pil）'));
   lines.push("渲染进程：" + (info.renderer_running
     ? '<span class="ok">运行中</span>'
     : '<span class="bad">未运行</span>（保存设置后会自动拉起；若仍不显示请检查日志）'));
@@ -297,30 +294,25 @@ function esc(s) {
   });
 }
 
+var kernelPollTimer;
 function renderKernelBoot() {
+  clearTimeout(kernelPollTimer);
   var el = document.getElementById("kernel-boot");
   api("GET", "api/fb/boot").then(function (d) {
-    var line, bar = "";
+    var line;
     var st = d.state || (d.boot && d.boot.state) || "";
     if (st === "error") {
       line = "失败：" + (d.boot && d.boot.error ? esc(d.boot.error) : "未知原因")
-        + "（修复后重启应用重试）";
+        + "（正在自动重试）";
     } else if (st === "ready" && d.renderer) {
       line = "渲染内核就绪，显示器运行中"
         + (d.frame_age != null ? "（最近出帧 " + Number(d.frame_age).toFixed(0) + "s 前）" : "");
-    } else if (st === "page-ready") {
-      line = "页面已加载，等待首帧写入…";
-    } else if (st === "browser-ready") {
-      line = "渲染内核已就绪（内置 Obscura，无需下载）";
+      if (d.boot && d.boot.pages) line += " · 第 " + Number(d.boot.index) + " / " + Number(d.boot.pages) + " 页";
     } else if (st === "idle") {
-      line = "显示器未启用（不计入渲染内核）";
+      line = "显示器未启用";
     } else if (st === "unsupported") {
       line = "不可用：" + (d.boot && d.boot.error ? esc(d.boot.error) : "内置渲染内核不可用")
         + "（请安装与设备架构匹配的安装包）";
-    } else if (st === "extract") {
-      line = "正在解包内置渲染内核（首次约 220MB）…";
-    } else if (st === "probe") {
-      line = "正在校验内置渲染内核…";
     } else if (st === "starting" || st === "stopped") {
       line = d.renderer ? "渲染管线启动中…" : "渲染进程未运行";
     } else if (d.renderer) {
@@ -328,10 +320,10 @@ function renderKernelBoot() {
     } else {
       line = "正在准备渲染内核…";
     }
-    el.innerHTML = line + bar;
-    if (!(st === "ready" || st === "browser-ready" || st === "idle" ||
-          st === "error" || st === "unsupported"))
-      setTimeout(renderKernelBoot, 1500);
+    el.innerHTML = line;
+    clearTimeout(kernelPollTimer);
+    if (d.renderer || st === "starting")
+      kernelPollTimer = setTimeout(renderKernelBoot, st === "ready" ? 3000 : 1500);
   }).catch(function () { el.innerHTML = "状态读取失败。"; });
 }
 
@@ -592,6 +584,7 @@ function save() {
     st.className = "ok";
     st.textContent = "已保存，约 2 秒内同步到显示屏";
     toast("已同步到显示屏", true);
+    renderKernelBoot();
     refreshPreview();
   }).catch(function (e) {
     st.className = "err";
@@ -724,11 +717,15 @@ function bindUI() {
     var f = this.files[0];
     this.value = "";
     if (!f) return;
-    if (f.size > 10 * 1024 * 1024) {
-      toast("上传失败：图片超过 10MB 上限", false);
+    var ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (ext !== "jpg" && ext !== "jpeg") {
+      toast("上传失败：仅支持 JPG 格式图片", false);
       return;
     }
-    var ext = (f.name.split(".").pop() || "").toLowerCase();
+    if (f.size > 2 * 1024 * 1024) {
+      toast("上传失败：图片超过 2MB 上限", false);
+      return;
+    }
     f.arrayBuffer().then(function (buf) {
       return api("POST", "api/photos/upload?ext=" + encodeURIComponent(ext),
                  new Uint8Array(buf), true);

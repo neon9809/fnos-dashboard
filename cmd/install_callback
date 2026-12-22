@@ -105,10 +105,4 @@ if [ "$(id -u)" = "0" ] && [ -e /dev/fb0 ]; then
     chmod 660 /dev/fb0 2>/dev/null || true
 fi
 
-# 显示器模式中文渲染依赖 PIL（可选）：缺失时 fb 端回退为内置 ASCII 字体
-if ! python3 -c "import PIL" >/dev/null 2>&1; then
-    echo "提示：未安装 python3-PIL，显示器模式将以 ASCII 字体渲染（中文模组需 PIL）" \
-        > "${TRIM_TEMP_LOGFILE}" || true
-fi
-
 exit 0

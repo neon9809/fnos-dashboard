@@ -270,7 +270,7 @@ def terminate_pids(pids, timeout=3.0):
         time.sleep(0.05)
 
 
-# ---- 进程组记录（渲染内核（Obscura）进程组，异常退出后下一次启动可清理） ----
+# ---- 进程组记录（子进程组，异常退出后下一次启动可清理） ----
 
 def _group_meta_path(var_dir, name):
     return os.path.join(var_dir, name + ".group.json")

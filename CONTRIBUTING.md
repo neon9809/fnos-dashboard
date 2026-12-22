@@ -26,20 +26,21 @@ fnOS 设备
 
 ## 开发环境
 
-要求：Python ≥ 3.9（纯标准库即可跑通全部后端功能）、可选 Pillow（用于图标生成与 PIL 渲染后端调试）。
+要求：Python ≥ 3.9（纯标准库即可跑通全部后端功能）、构建及端到端测试使用 Python 3.12、Pillow 和 Rust stable。
 
 ```bash
 # 启动后端（macOS/Linux 均可；macOS 下部分 /proc 数据显示 "--" 属正常）
-python3 app/bin/dashboard.py --port 8199 --web app/web
+python3 app/bin/dashboard.py --host 127.0.0.1 --allow-loopback-admin --port 8199 --web app/web
 
 # 设置页（含帧缓冲实时预览）：http://127.0.0.1:8199/settings
 # 面板：http://127.0.0.1:8199/
 
 # 显示器渲染离线预览（无需真机 fb）：
-python3 neon-dash/preview.py
+cargo build --locked --release --manifest-path native-renderer/Cargo.toml
+python3 tools/native_preview.py
 
 # 指定配置/数据目录（模拟 fnOS 布局）：
-python3 app/bin/dashboard.py --port 8199 --web app/web \
+python3 app/bin/dashboard.py --host 127.0.0.1 --allow-loopback-admin --port 8199 --web app/web \
     --config /tmp/t/etc/config.json --var /tmp/t/var
 ```
 
@@ -54,14 +55,15 @@ python3 app/bin/dashboard.py --port 8199 --web app/web \
   `fb_enabled / fb_rotate / screen_inches` 真变化才重启渲染进程，其余配置一律热加载
   （渲染器每秒轮询配置）。新增「需重启」字段前先考虑能否热加载。
 
-### 显示器渲染（fb_render.py）
-- 所有页面以 **1280×800 基准坐标 × `ui_scale`** 绘制，需在 800×600 到 4K 均可用。
-- **双后端**：PIL（PilCanvas）与 ASCII 回退（AsciiCanvas）行为必须一致；
-  PIL 下测宽用 `draw.textlength`（真实字宽），ASCII 用 5x7 估宽公式，二者不要混用。
-- 帧输出有差量缓存（内容不变跳过写屏），任何绘制异常必须可见（ERR 帧 + 强制刷帧），
-  不得让画面静默冻结。
-- 主题调色板正本在 `app/web/assets/style.css` 的 `--bg1`，四处同步：
-  `style.css` / `app.js THEMES` / `settings.js THEMES` / `fb_render.PALETTES`。
+### 显示器渲染
+
+- `app/bin/fb_native.py` 按架构选择程序，生成轮播列表，校验返回的帧长和读写超时，并把 NaN / Infinity 归为未知后再发给渲染器。`fb_render.py` 独立拉取模组数据，控制重启和写屏；显示方向的旋转由 Rust 输出整帧。
+- 相册只收 JPG（不超过 2MB 和 3200 万像素）。上传校验与显示共用原生解码器，修改格式或上限时同步 `dash_http.py`、`fb_native.py`、`media.rs` 和设置页。
+- `native-renderer/THIRD-PARTY-NOTICES.md` 列出静态二进制链接的全部第三方库及许可全文，随包放在 `app/bin/native/`。改动 `Cargo.lock` 后要重新生成。
+- `native-renderer/src/dashboard.rs` 和 `dashboard/pages.rs` 描述页面，`layout.rs` 统一计算边界。添加卡片时在布局测试中覆盖窄屏、长中文、空数据和满载情况。
+- 文字和图形必须落在分配的区域内，只有页头变化时要验证局部刷新与整帧逐字节一致。
+- 主题色需同步 Web 样式、面板与设置页、`fb_render.PALETTES` 和 `fb_native.PANELS`。
+- `neon-dash/preview.py` 是模组作者的独立预览工具。显示器的实际效果用 `tools/native_preview.py` 检查。
 
 ### 前端（app/web/）
 - 原生 ES5 风格 JS，无构建步骤；改动后 `node --check` 校验语法。
@@ -78,24 +80,26 @@ python3 app/bin/dashboard.py --port 8199 --web app/web \
 ```bash
 python3 -m py_compile app/bin/*.py                  # 后端语法
 node --check app/web/assets/app.js && node --check app/web/assets/settings.js
-bash -n cmd/* build.sh                              # 生命周期脚本
-python3 tools/pack_fpk.py . /tmp/a.fpk && python3 tools/pack_fpk.py . /tmp/b.fpk
-cmp /tmp/a.fpk /tmp/b.fpk                           # 打包可复现（时间戳固定）
+for f in cmd/* build.sh; do bash -n "$f" || exit 1; done
+cargo fmt --manifest-path native-renderer/Cargo.toml --check
+cargo test --locked --release --manifest-path native-renderer/Cargo.toml
+cargo build --locked --release --manifest-path native-renderer/Cargo.toml
+python3 -m unittest discover -s tests -v
+python3 tests/native_e2e.py --output dist/e2e
 ```
 
-功能自查：面板 / 设置页 / 预览三处过一遍；改显示器相关代码时双后端（有/无 PIL）
-与 0/90/180/270° 旋转都要覆盖；改配置字段时验证白名单拒绝非法值。
+完整的包内测试和真机检查项见[验收清单](native-renderer/ACCEPTANCE.md)。
 
 ## 构建与发布
 
 ```bash
-export NDASH_KEY=/path/to/neon-dash.secret   # 官方模组签名私钥（必填）
-./build.sh                                    # 图标 → 模组打包签名 → .fpk（若装 fnpack）
+export NDASH_KEY=/path/to/neon-dash.secret   # 官方模组签名私钥（可选）
+bash build.sh --arch all --nosign              # 双架构本地测试包
 ```
 
 正式发布流程（维护者）：
-1. 更新 `manifest` 的 `version` 与 `changelog`（时间倒序，一行一版）。
-2. 提交并打 tag：正式版 `vX.Y.Z`（CI 也接受 `beta-X.Y.Z`），tag 必须与 `version` 一致。
+1. 同步 `manifest` 的 `version` 和 `app/bin/dash_config.py` 的 `APP_VERSION`。在 `CHANGELOG.md` 写入本版变更，将升级要点写入 `manifest` 的单行 `changelog`。
+2. 推送与版本一致的 `vX.Y.Z` 或 `beta-X.Y.Z` 标签。正式版也可以用 `release: vX.Y.Z [release-fpk]` 作为合并到 `main` 的提交首行，由 CI 在校验通过后创建标签。详见[构建指南](docs/打包上架指南.md)。
 3. CI（`.github/workflows/fpk-release.yml`）自动：冒烟测试 → 图标 → 模组签名 →
    fpk 打包 → 结构校验 → 附着到 GitHub Release。
 
