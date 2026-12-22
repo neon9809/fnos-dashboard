@@ -310,7 +310,30 @@ class DisplayController:
                     self.drm = None
                 self.kind, self.mode, self.active_descriptor = "fb", None, None
         except Exception as exc:
+            p["rollback_failures"] = int(p.get("rollback_failures") or 0) + 1
             self.last_error = str(exc)
+            if p["rollback_failures"] >= 4:
+                # Last-resort fallback: close DRM fd/drop master and release
+                # created buffers so kernel lastclose/fbcon can reclaim display.
+                session = self.drm
+                self.drm = None
+                if session is not None:
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+                self.kind, self.mode, self.active_descriptor = "fb", None, None
+                self.pending = None
+                self.generation += 1
+                self.frame = bytearray(p["before_frame"]) if p["before_frame"] is not None else None
+                self.full_ready = False
+                self.notice = "DRM 多次恢复失败，已释放 DRM 并回退到原 fb0 显示"
+                if self.frame is not None and len(self.frame) == self.fb.w * self.fb.h * 4:
+                    try:
+                        self.fb.blit(self.frame)
+                    except Exception:
+                        pass
+                return
             self.notice = "恢复原模式失败，2 秒后自动重试"
             self._schedule_locked(2.0, update_deadline=False)
             raise

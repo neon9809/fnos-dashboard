@@ -112,8 +112,8 @@ class FakeSession:
         self.active = state
 
     def restore_initial(self):
+        self.restore_state(self.initial)
         self.restored_initial += 1
-        self.active = self.initial
 
     def write_frame(self, data, width):
         if self.active.buffer is None:
@@ -655,6 +655,24 @@ class ReviewRegressionTests(unittest.TestCase):
 
         with self.assertRaises(fb_render._StopRequested):
             fb_modes.DisplayController(FakeFB(), self.tmp, probe=aborting_probe, saved_mode=desc)
+
+    def test_repeated_restore_failure_eventually_force_falls_back_to_fb0(self):
+        h = ControllerHarness(self.tmp)
+        c = h.controller
+        self.assertTrue(c.test_token(native_token(NATIVE_MODES, 0), seconds=0.5)["ok"])
+        s = h.sessions[0]
+        s.restore_fail_times = 20
+        for attempt in range(3):
+            self.assertFalse(c.cancel()["ok"])
+            self.assertIsNotNone(c.pending)
+            self.assertTrue(c.pending["rolling_back"])
+        self.assertTrue(c.cancel()["ok"])
+        self.assertIsNone(c.pending)
+        self.assertEqual(c.kind, "fb")
+        self.assertIsNone(c.drm)
+        self.assertTrue(s.closed)
+        self.assertFalse(c.commit_pending()["ok"])
+        c.close()
 
     def test_wall_clock_jump_does_not_change_timeout(self):
         h = ControllerHarness(self.tmp)
