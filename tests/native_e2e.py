@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 from PIL import Image
@@ -199,6 +200,20 @@ def run(tmp, app, binary, output, weather, qemu=None):
         Image.new("RGB", (400, 188), (24, 128, 181)).save(photo, "JPEG", quality=92)
         with urllib.request.urlopen(base + "photos/upload?ext=jpg", photo.getvalue(), timeout=10) as r:
             assert json.load(r)["ok"]
+        large = io.BytesIO()
+        with Image.new("L", (8000, 4500), 180) as image:
+            image.save(large, "JPEG")
+        assert len(large.getvalue()) < 2 * 1024 * 1024
+        for data, message in [(photo.getvalue()[:24], "无法解码"), (large.getvalue(), "3200 万像素")]:
+            try:
+                with urllib.request.urlopen(base + "photos/upload?ext=jpg", data, timeout=20):
+                    raise AssertionError("invalid photo accepted")
+            except urllib.error.HTTPError as e:
+                with e:
+                    assert e.code == 400 and message in json.load(e)["error"]
+            with urllib.request.urlopen(base + "photos/current", timeout=10) as r:
+                assert r.read() == photo.getvalue()
+        print("PASS truncated and 36 MP JPEG rejected, previous photo intact", flush=True)
         switch(modules={"calendar": True, "weather": True}, album_mode="both",
                rotate_seconds=5, ext_modules={k: {"enabled": True} for k in fixtures})
         def payloads():

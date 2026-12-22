@@ -148,6 +148,38 @@ class NativePixels(unittest.TestCase):
             finally:
                 driver.close()
 
+    def test_rotated_clock_reuses_body_and_returns_complete_updated_frame(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            driver = fb_native.NativeDriver(BINARY, fb_render._BUNDLED_FONT,
+                                            timeout=30, photos=directory)
+            try:
+                w, h = 481, 321
+                path = Path(directory) / "current.jpg"
+                Image.new("RGB", (160, 40), "blue").save(path)
+                req = fb_native.request(w, h, {}, {}, fb_render.PALETTES, clock="13:00:00")
+                req["page"] = {"kind": "album", "photo": fb_native.photo_version(directory)}
+                reference = bytes(driver.render(dict(req, clock="13:00:01")))
+                # Keep the same stamp but remove the file. A repaint would lose the blue body.
+                path.unlink()
+                for angle in (90, 180, 270, 90):
+                    first = bytes(driver.render(dict(req, rotate=angle), partial=True))
+                    tick = bytes(driver.render(dict(req, rotate=angle, clock="13:00:01"),
+                                               partial=True))
+                    self.assertNotEqual(first, tick)
+                    self.assertEqual(tick, _rotate_reference(reference, w, h, angle))
+                driver.render(dict(req, rotate=180))
+                upright = driver.render(dict(req, rotate=0, clock="13:00:01"), partial=True)
+                self.assertEqual(bytes(upright), reference)
+                Image.new("RGB", (160, 40), "red").save(path)
+                req["page"]["photo"] = fb_native.photo_version(directory)
+                new = bytes(driver.render(dict(req, rotate=90, clock="13:00:01"), partial=True))
+                center = ((w // 2) * h + h // 2) * 4
+                self.assertGreater(new[center + 2], 240)
+                self.assertLess(new[center], 12)
+            finally:
+                driver.close()
+
     def test_non_finite_numbers_render_as_unknown(self):
         req = fb_native.request(480, 320, native_preview.example(), {}, fb_render.PALETTES)
         self.assertGreater(len(self.driver.render(req)), 0)
@@ -157,7 +189,8 @@ class NativePixels(unittest.TestCase):
             {"label": "x", "pct": float("nan"), "remain_s": float("-inf"), "span_s": 3600}]}}
         frame = self.driver.render(req)
         # The same request with the unknown marker (None) must paint identical pixels.
-        unknown = fb_native.request(480, 320, native_preview.example(), {}, fb_render.PALETTES)
+        unknown = fb_native.request(480, 320, native_preview.example(), {}, fb_render.PALETTES,
+                                    clock=req["clock"])
         unknown["status"]["cpu"]["usage"] = None
         unknown["status"]["memory"]["usage"] = None
         unknown["page"] = {"kind": "legacy", "payload": {"title": "m", "windows": [

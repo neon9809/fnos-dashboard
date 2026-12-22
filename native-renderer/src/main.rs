@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use tiny_skia::Pixmap;
 
 struct Frame {
+    rotate: u32,
     page: Node,
     layout: LayoutBox,
     pixels: Pixmap,
@@ -50,6 +51,7 @@ fn render<'a>(
     let previous = state
         .take()
         .filter(|s| s.pixels.width() == w && s.pixels.height() == h);
+    let same_angle = previous.as_ref().is_some_and(|old| old.rotate == rotate);
     let (mut pixels, layout, header_only) = match previous {
         Some(old) if page.same_layout(&old.page) => {
             let partial =
@@ -65,19 +67,26 @@ fn render<'a>(
             (pixels, layout, false)
         }
     };
-    // The header is a side column or the bottom rows once turned, so a rotated
-    // display always receives the complete frame.
-    let size = painter.frame(&mut pixels, &page, &layout, header_only && rotate == 0);
+    // Cache the unrotated body even when the display needs a complete rotated frame.
+    let size = painter.frame(&mut pixels, &page, &layout, header_only);
     let current = state.insert(Frame {
+        rotate,
         page,
         layout,
         pixels,
     });
     if rotate != 0 {
-        return Ok(&*painter.rotate(&current.pixels, rotate));
+        let rows = if same_angle {
+            size / (w as usize * 4)
+        } else {
+            h as usize
+        };
+        return Ok(painter.rotate(&current.pixels, rotate, rows));
     }
     let bytes = current.pixels.data();
-    Ok(if v["partial"] == true {
+    // After 180 -> 0 (or a turn on a square screen) the display still holds
+    // rotated pixels even though the logical canvas has not changed size.
+    Ok(if same_angle && v["partial"] == true {
         &bytes[..size]
     } else {
         bytes
@@ -85,6 +94,9 @@ fn render<'a>(
 }
 
 fn main() -> io::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-jpeg")) {
+        return media::check_jpeg(io::stdin().lock());
+    }
     let path = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
@@ -226,9 +238,9 @@ mod tests {
         let first = |b: &[u8]| (0..b.len() / 4).map(|i| b[i * 4]).collect::<Vec<_>>();
         // Display (x, y) reads canvas (w - 1 - y, x), (w - 1 - x, h - 1 - y)
         // and (y, h - 1 - x) for 90, 180 and 270 degrees.
-        assert_eq!(first(painter.rotate(&canvas, 90)), [2u8, 5, 1, 4, 0, 3]);
-        assert_eq!(first(painter.rotate(&canvas, 180)), [5u8, 4, 3, 2, 1, 0]);
-        assert_eq!(first(painter.rotate(&canvas, 270)), [3u8, 0, 4, 1, 5, 2]);
+        assert_eq!(first(painter.rotate(&canvas, 90, 2)), [2u8, 5, 1, 4, 0, 3]);
+        assert_eq!(first(painter.rotate(&canvas, 180, 2)), [5u8, 4, 3, 2, 1, 0]);
+        assert_eq!(first(painter.rotate(&canvas, 270, 2)), [3u8, 0, 4, 1, 5, 2]);
         // Larger than one tile, both directions, odd sizes: each source pixel lands once.
         let (w, h) = (71, 45);
         let mut canvas = Pixmap::new(w, h).unwrap();
@@ -239,7 +251,7 @@ mod tests {
             }
         }
         for rotate in [90, 180, 270] {
-            let out = painter.rotate(&canvas, rotate);
+            let out = painter.rotate(&canvas, rotate, h as usize);
             assert_eq!(out.len(), (w * h * 4) as usize);
             let (fw, fh) = if rotate == 180 { (w, h) } else { (h, w) };
             for y in 0..fh {
@@ -270,6 +282,10 @@ mod tests {
         let turned = render(&v, &mut painter, &mut state).unwrap().len();
         assert_eq!(turned, 600 * 480 * 4);
         v["clock"] = json!("23:59:59");
+        assert_eq!(render(&v, &mut painter, &mut state).unwrap().len(), turned);
+        v["rotate"] = json!(180);
+        assert_eq!(render(&v, &mut painter, &mut state).unwrap().len(), turned);
+        v["rotate"] = json!(0);
         assert_eq!(render(&v, &mut painter, &mut state).unwrap().len(), turned);
         v["rotate"] = json!(45);
         let upright = render(&v, &mut painter, &mut state).unwrap().len();

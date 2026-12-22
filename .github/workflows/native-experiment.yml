@@ -14,6 +14,10 @@ jobs:
   renderer:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      SIGN_AMD64: >-
+        ${{ github.ref == 'refs/heads/experimental/native-renderer' &&
+            (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[sign-amd64]')) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,3 +56,38 @@ jobs:
           path: |
             dist/previews/
           retention-days: 14
+      - name: Stage AMD64 package from the tested musl build
+        if: env.SIGN_AMD64 == 'true'
+        run: python3 tools/prepare_fpk.py --arch x86 --stage dist/build-x86_64
+      - name: Sign AMD64 test package
+        if: env.SIGN_AMD64 == 'true'
+        env:
+          FPK_SIGNING_KEY: ${{ secrets.FPK_SIGNING_KEY }}
+          FPK_SIGNING_CERT: ${{ secrets.FPK_SIGNING_CERT }}
+        run: |
+          set -euo pipefail
+          : "${FPK_SIGNING_KEY:?Missing FPK_SIGNING_KEY}" "${FPK_SIGNING_CERT:?Missing FPK_SIGNING_CERT}"
+          umask 077
+          keys="$(mktemp -d)"
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s' "$FPK_SIGNING_KEY" > "$keys/developer.key"
+          printf '%s' "$FPK_SIGNING_CERT" > "$keys/developer.crt"
+          unset FPK_SIGNING_KEY FPK_SIGNING_CERT
+          /tmp/fnpack build --key "$keys/developer.key" --cert "$keys/developer.crt" -d dist/build-x86_64
+          ver="$(sed -n 's/^version=//p' manifest)"
+          mv com.fnos.dashboard.fpk "dist/com.fnos.dashboard_${ver}_x86_64.fpk"
+      - name: Verify signed AMD64 package and run it end to end
+        if: env.SIGN_AMD64 == 'true'
+        run: |
+          python3 tools/verify_native_fpk.py dist/*_x86_64.fpk --platform x86 --require-signed --e2e
+          cd dist
+          sha256sum *_x86_64.fpk | tee SHA256SUMS-amd64.txt
+      - uses: actions/upload-artifact@v4
+        if: env.SIGN_AMD64 == 'true'
+        with:
+          name: fnos-dashboard-amd64-signed
+          path: |
+            dist/*_x86_64.fpk
+            dist/SHA256SUMS-amd64.txt
+          if-no-files-found: error
+          retention-days: 7

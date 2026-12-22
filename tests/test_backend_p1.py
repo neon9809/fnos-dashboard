@@ -272,9 +272,11 @@ class HttpBoundaryTest(unittest.TestCase):
             f.write(old)
 
         # 新图已写入临时文件，但原子替换失败：旧图必须原样保留，临时文件清理
-        with mock.patch("os.replace", side_effect=OSError("disk full")):
+        with mock.patch.object(dash_http.fb_native, "photo_upload_error", return_value=""), \
+                mock.patch("os.replace", side_effect=OSError("disk full")) as replace:
             st, body = self._req("POST", "/api/photos/upload?ext=jpg",
                                  body=b"\xff\xd8\xffNEW")
+        replace.assert_called_once()
         self.assertFalse(body.get("ok"))
         with open(old_path, "rb") as f:
             self.assertEqual(f.read(), old)

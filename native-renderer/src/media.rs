@@ -1,8 +1,46 @@
 use crate::layout::Area;
 use image::io::{Limits, Reader};
-use std::io::Cursor;
+use image::{DynamicImage, ImageFormat};
+use std::io::{Cursor, Read};
 use std::path::Path;
 use tiny_skia::{Pixmap, Transform};
+
+enum PhotoError {
+    Invalid,
+    TooLarge,
+}
+
+// Check dimensions before allocating pixels. Uploads and display must use the same decoder.
+fn decode_photo(buf: &[u8]) -> Result<DynamicImage, PhotoError> {
+    let read = || Reader::with_format(Cursor::new(buf), ImageFormat::Jpeg);
+    let (w, h) = read().into_dimensions().map_err(|_| PhotoError::Invalid)?;
+    if w == 0 || h == 0 {
+        return Err(PhotoError::Invalid);
+    }
+    if u64::from(w) * u64::from(h) > 32_000_000 {
+        return Err(PhotoError::TooLarge);
+    }
+    let mut decoder = read();
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    decoder.limits(limits);
+    decoder.decode().map_err(|_| PhotoError::Invalid)
+}
+
+// One-shot upload validation: no font, framebuffer or access to the live photo.
+pub fn check_jpeg(input: impl Read) -> std::io::Result<()> {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let mut buf = Vec::new();
+    input.take(LIMIT + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > LIMIT {
+        std::process::exit(2);
+    }
+    match decode_photo(&buf) {
+        Ok(_) => Ok(()),
+        Err(PhotoError::Invalid) => std::process::exit(2),
+        Err(PhotoError::TooLarge) => std::process::exit(3),
+    }
+}
 
 // Restrict input to the dashboard's published photo, never a path supplied by a module.
 // Crop before scaling so a panorama cannot allocate a huge intermediate canvas.
@@ -18,16 +56,8 @@ pub fn photo(dir: &Path, stamp: &str, a: Area) -> Option<Pixmap> {
         return None;
     }
     let buf = std::fs::read(path).ok()?;
-    let read = || Reader::new(Cursor::new(&buf)).with_guessed_format().ok();
-    let (w, h) = read()?.into_dimensions().ok()?;
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32_000_000 {
-        return None;
-    }
-    let mut decoder = read()?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    decoder.limits(limits);
-    let decoded = decoder.decode().ok()?;
+    let decoded = decode_photo(&buf).ok()?;
+    let (w, h) = (decoded.width(), decoded.height());
     let (dw, dh) = (a.w as u32, a.h as u32);
     let ratio = (w as f64 / dw as f64).min(h as f64 / dh as f64);
     let cw = ((dw as f64 * ratio).round() as u32).clamp(1, w);

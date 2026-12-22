@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Validate the actual FPK, then optionally run the packaged app on a file-backed display."""
 import argparse
+import base64
+import hashlib
+import json
 from pathlib import Path
 import io
 import re
@@ -14,13 +17,34 @@ ROOT = Path(__file__).resolve().parents[1]
 MACHINES = {"x86_64": 62, "aarch64": 183}
 
 
-def check(path, output=None, run=False, qemu=None):
+def check_signing_metadata(outer):
+    """Check the fnpack signature envelope and file hashes. fnOS checks developer trust."""
+    cert = outer.extractfile("META-INF/developer.crt").read()
+    signature = json.load(outer.extractfile("META-INF/signature.json"))
+    assert signature["algorithm"] == "RSA-SHA256" and base64.b64decode(signature["signature"], validate=True)
+    der = subprocess.check_output(["openssl", "x509", "-outform", "DER"], input=cert)
+    assert hashlib.sha256(der).hexdigest() == signature["certificate_sha256"], "certificate mismatch"
+    checksums = json.load(outer.extractfile("META-INF/checksums.json"))
+    assert checksums["hash"] == "sha256"
+    paths = {m.name for m in outer if m.isfile() and not m.name.startswith("META-INF/")}
+    assert paths == {entry["path"] for entry in checksums["files"]}, "incomplete checksums"
+    for entry in checksums["files"]:
+        name = entry["path"]
+        assert hashlib.sha256(outer.extractfile(name).read()).hexdigest() == entry["sha256"], name
+    print("PASS fnpack signature metadata, developer certificate fingerprint and payload checksums")
+
+
+def check(path, output=None, run=False, qemu=None, expected_platform=None, require_signed=False):
     with tarfile.open(path) as outer:
         for name in ("cmd/main", "wizard/install", "wizard/config", "config/privilege",
                      "config/resource", "ICON.PNG", "ICON_256.PNG"):
             assert name in outer.getnames(), name
         mf = outer.extractfile("manifest").read().decode()
         platform = re.search(r"(?m)^platform\s*=\s*(\w+)", mf).group(1)
+        if expected_platform:
+            assert platform == expected_platform, (platform, expected_platform)
+        if require_signed:
+            check_signing_metadata(outer)
         targets = {"all": list(MACHINES), "arm": ["aarch64"], "x86": ["x86_64"]}[platform]
         archive = io.BytesIO(outer.extractfile("app.tgz").read())
     with tarfile.open(fileobj=archive, mode="r:gz") as app:
@@ -63,5 +87,7 @@ if __name__ == "__main__":
     parser.add_argument("--e2e", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--qemu-aarch64", metavar="EXECUTABLE")
+    parser.add_argument("--platform", choices=["x86", "arm", "all"])
+    parser.add_argument("--require-signed", action="store_true")
     args = parser.parse_args()
-    check(args.fpk, args.output, args.e2e, args.qemu_aarch64)
+    check(args.fpk, args.output, args.e2e, args.qemu_aarch64, args.platform, args.require_signed)

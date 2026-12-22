@@ -53,7 +53,7 @@
 **minimax-plan**（MiniMax M Plan）、**kimi-plan**（Kimi Coding Plan）。
 
 ### 相册（显示器轮换）
-- 仅支持 **JPG**，单张不超过 **2MB**；任意比例按 cover 裁切上屏，存 `var/photos/`
+- 仅支持 **JPG**，单张不超过 **2MB** 和 **3200 万像素**。通过解码校验后才替换 `var/photos/` 中的原图，任意比例按 cover 裁切上屏。
 - 旧版本上传的 PNG / WebP 不再显示（文件保留在磁盘上），重新上传一张 JPG 即可
 - `album_mode`：`filler`（只补 Plan 拼卡页的空半页，默认）/ `page`（独立整屏页）/ `both`
 

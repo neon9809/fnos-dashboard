@@ -129,18 +129,23 @@ impl Painter {
     /// Turn a painted canvas into the frame the display expects. The canvas is
     /// laid out with swapped sides for 90/270, so the result is always a whole
     /// frame. One buffer is reused; no allocation after the first request.
-    pub fn rotate(&mut self, p: &Pixmap, rotate: u32) -> &[u8] {
+    pub fn rotate(&mut self, p: &Pixmap, rotate: u32, rows: usize) -> &[u8] {
         let (w, h) = (p.width() as usize, p.height() as usize);
         let (fw, fh) = if rotate == 180 { (w, h) } else { (h, w) };
-        self.rotated.clear();
         self.rotated.resize(fw * fh * 4, 0);
         let (src, dst) = (p.data(), &mut self.rotated);
+        // Only the first 'rows' source rows changed. They map to a side or the bottom.
+        let (left, right, top) = match rotate {
+            90 => (0, rows, 0),
+            180 => (0, fw, fh - rows),
+            _ => (fw - rows, fw, 0),
+        };
         // 32x32 tiles keep the strided side of the transpose inside L1.
         const T: usize = 32;
-        for y0 in (0..fh).step_by(T) {
-            for x0 in (0..fw).step_by(T) {
+        for y0 in (top..fh).step_by(T) {
+            for x0 in (left..right).step_by(T) {
                 for y in y0..(y0 + T).min(fh) {
-                    for x in x0..(x0 + T).min(fw) {
+                    for x in x0..(x0 + T).min(right) {
                         let (sx, sy) = match rotate {
                             90 => (w - 1 - y, x),
                             180 => (w - 1 - x, h - 1 - y),

@@ -125,6 +125,23 @@ def native_binary(machine=None):
                         arch, "fnos-native-renderer")
 
 
+def photo_upload_error(data):
+    """Run the packaged renderer's JPEG decoder before publishing the new photo."""
+    try:
+        result = subprocess.run([native_binary(), "--check-jpeg"], input=data,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=dict(os.environ, RAYON_NUM_THREADS="1"), timeout=15)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return "图片校验失败，请稍后重试"
+    if result.returncode == 0:
+        return ""
+    if result.returncode == 2:
+        return "JPG 图片损坏或无法解码"
+    if result.returncode == 3:
+        return "图片超过 3200 万像素，请缩小尺寸后再上传"
+    return "图片校验失败，请稍后重试"
+
+
 def photo_version(directory):
     """Only the JPEG published by the backend is accepted by the renderer.
 

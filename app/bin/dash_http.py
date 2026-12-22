@@ -268,6 +268,10 @@ class Handler(BaseHTTPRequestHandler):
         # 发布新图与清理旧格式必须串行：并发上传不同格式时，清理阶段
         # 不能删掉对方刚发布的有效文件。
         with _PHOTO_LOCK:
+            # 串行解码，限制并发上传的峰值内存。校验通过前不改动现有相册。
+            error = fb_native.photo_upload_error(body)
+            if error:
+                return False, error
             try:
                 os.makedirs(pdir, exist_ok=True)
                 with open(tmp, "wb") as f:

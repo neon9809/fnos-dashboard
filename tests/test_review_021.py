@@ -35,6 +35,17 @@ import fb_render
 import neon_crypto
 
 
+NATIVE_BINARY = os.environ.get("NATIVE_TEST_BINARY") or os.path.join(
+    ROOT, "native-renderer", "target", "release", "fnos-native-renderer")
+
+
+def _jpeg(color):
+    from PIL import Image
+    data = io.BytesIO()
+    Image.new("RGB", (80, 60), color).save(data, "JPEG")
+    return data.getvalue()
+
+
 def _free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -288,7 +299,9 @@ class PhotoAndBootTests(_HandlerServer):
         self.assertEqual(st, 200)
         self.assertTrue(info["exists"])
 
-    def test_photo_upload_accepts_jpeg_up_to_2mb_only(self):
+    @unittest.skipUnless(os.path.isfile(NATIVE_BINARY), "build native-renderer with cargo build --release")
+    @mock.patch.object(dash_http.fb_native, "native_binary", return_value=NATIVE_BINARY)
+    def test_photo_upload_accepts_jpeg_up_to_2mb_only(self, _binary):
         pdir = os.path.join(self.var, "photos")
         os.makedirs(pdir)
         # 旧版本留下的 PNG 不再被当作相册图片，也不会被删除
@@ -298,13 +311,15 @@ class PhotoAndBootTests(_HandlerServer):
         self.assertFalse(info["exists"])
         limit = 2 * 1024 * 1024
         st, body, _ = self._req("POST", "/api/photos/upload?ext=JPEG",
-                             body=b"\xff\xd8\xff" + b"\x00" * (limit - 3))
+                             body=_jpeg("blue").ljust(limit, b"\x00"))
         self.assertTrue(body.get("ok"), body)
         target = os.path.join(pdir, "current.jpg")
         self.assertEqual(os.path.getsize(target), limit)
         with open(target, "rb") as f:
             before = f.read()
-        for ext, data, err in (("jpg", b"\xff\xd8\xff" + b"\x00" * limit, "2MB"),
+        for ext, data, err in (("jpg", before[:24], "无法解码"),
+                               ("jpg", _jpeg("blue")[:-2], "无法解码"),
+                               ("jpg", b"\xff\xd8\xff" + b"\x00" * limit, "2MB"),
                                ("jpg", b"\xff\xd8\xff" + b"\x00" * (limit + 4096), "2MB"),
                                ("png", b"\x89PNG\r\n\x1a\n" + b"P" * 10, "JPG 格式"),
                                ("webp", b"RIFF\x00\x00\x00\x00WEBP", "JPG 格式"),
@@ -316,13 +331,28 @@ class PhotoAndBootTests(_HandlerServer):
         with open(target, "rb") as f:                # 被拒的上传不改动旧图
             self.assertEqual(f.read(), before)
         # 成功的上传会把其它格式的残留文件一并清理
-        st, body, _ = self._req("POST", "/api/photos/upload?ext=jpg", body=b"\xff\xd8\xffNEW")
+        st, body, _ = self._req("POST", "/api/photos/upload?ext=jpg", body=_jpeg("red"))
         self.assertTrue(body.get("ok"), body)
         self.assertEqual(os.listdir(pdir), ["current.jpg"])
 
-    def test_photo_concurrent_uploads_leave_exactly_one_image(self):
-        first = b"\xff\xd8\xff" + b"A" * 200
-        second = b"\xff\xd8\xff" + b"B" * 200
+    def test_photo_validator_failure_keeps_current_photo(self):
+        pdir = os.path.join(self.var, "photos")
+        os.makedirs(pdir)
+        target = os.path.join(pdir, "current.jpg")
+        with open(target, "wb") as f:
+            f.write(b"previous")
+        for exc in (FileNotFoundError(), subprocess.TimeoutExpired("renderer", 15)):
+            with mock.patch.object(dash_http.fb_native.subprocess, "run", side_effect=exc):
+                st, body, _ = self._req("POST", "/api/photos/upload?ext=jpg", body=b"\xff\xd8\xffNEW")
+                self.assertEqual(st, 400)
+                self.assertIn("校验失败", body["error"])
+            with open(target, "rb") as f:
+                self.assertEqual(f.read(), b"previous")
+
+    @unittest.skipUnless(os.path.isfile(NATIVE_BINARY), "build native-renderer with cargo build --release")
+    @mock.patch.object(dash_http.fb_native, "native_binary", return_value=NATIVE_BINARY)
+    def test_photo_concurrent_uploads_leave_exactly_one_image(self, _binary):
+        first, second = _jpeg("red"), _jpeg("green")
         for i in range(8):
             res = []
             barrier = threading.Barrier(2)
@@ -335,6 +365,7 @@ class PhotoAndBootTests(_HandlerServer):
             t1 = threading.Thread(target=up, args=("jpg", first))
             t2 = threading.Thread(target=up, args=("jpeg", second))
             t1.start(); t2.start(); t1.join(5); t2.join(5)
+            self.assertEqual(len(res), 2)
             self.assertTrue(all(r.get("ok") for r in res), res)
             pdir = os.path.join(self.var, "photos")
             files = [n for n in os.listdir(pdir) if n.startswith("current.")]
