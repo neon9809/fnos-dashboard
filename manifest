@@ -1,7 +1,7 @@
 appname=com.fnos.dashboard
-version=0.4.1
+version=0.4.2
 display_name=状态监视
-desc=<b>fnOS 状态监视面板</b>——为飞牛 fnOS 打造的开源系统监控应用：Web 只读面板 + HDMI/VGA 原生显示直出 + 可扩展用量模组。<br><br>✦ 实时监控：CPU（最忙核心占用柱与百分比、核温/频率/负载）/ 内存 / 存储卷（一圈一卷）/ 磁盘 IO / 网络速率 / 温度传感器<br>✦ 原生显示与分辨率：内置 Rust 渲染器与随包中文字体，无需浏览器；支持横竖屏、自动轮播、libdrm 原生分辨率选择（15 秒未确认自动回滚、确认后保存）以及 DRM 直出，避免控制台文字叠屏。<br>✦ 用量模组：预装火山方舟 / 智谱 GLM / MiniMax / Kimi 四个 Coding Plan 用量卡（5 小时 + 周窗口、重置倒计时、消耗节奏），半宽拼卡；支持 .neon-dash 自定义模组与 ed25519 签名校验<br>✦ 日历 + 天气：月历与逐日预报拼卡；Open-Meteo 免密钥，可选和风天气（含花粉过敏指数）<br>✦ 相册轮换、6 款内置主题 + 任意强调色，Web 面板与显示器实时同步<br><br>⚙ 桌面「状态监视设置」图标（仅管理员可见，经飞牛应用门户校验登录态）；面板页只读可局域网查看，公开接口不暴露任何密钥；模组启用前有风险告知<br>📦 项目地址：<a href='https://github.com/neon9809/fnos-dashboard'>github.com/neon9809/fnos-dashboard</a><br>👤 作者主页：<a href='https://github.com/neon9809'>github.com/neon9809</a>
+desc=<b>fnOS 状态监视面板</b>——为飞牛 fnOS 打造的开源系统监控应用：Web 只读面板 + HDMI/VGA 原生显示直出 + 可扩展用量模组。<br><br>✦ 实时监控：CPU（最忙核心占用柱与百分比、核温/频率/负载）/ 内存 / 存储卷（一圈一卷）/ 磁盘 IO / 网络速率 / 温度传感器<br>✦ 原生显示与分辨率：内置 Rust 渲染器与随包中文字体，无需浏览器；支持横竖屏与自动轮播。现阶段仅承诺 <b>Intel 核显</b>支持 libdrm 原生点对点分辨率选择（15 秒未确认自动回滚、确认后保存）与 DRM 直出，避免控制台文字叠屏。<br>✦ 显卡兼容说明：受限于当前 Linux 环境下 NVIDIA 显卡驱动的 DRM/KMS 输出支持情况，暂无法在 NVIDIA 显卡设备上启用 DRM 点对点分辨率显示；此类设备将沿用传统的 /dev/fb0 基础控制台帧缓冲方案，分辨率跟随系统基础控制台默认（常见为 800×600），且画面可能与控制台活动文字出现重叠干扰，敬请使用 NVIDIA 显卡的用户理解。后续待底层驱动与系统环境支持完善后，我们会及时跟进适配。<br>✦ 用量模组：预装火山方舟 / 智谱 GLM / MiniMax / Kimi 四个 Coding Plan 用量卡（5 小时 + 周窗口、重置倒计时、消耗节奏），半宽拼卡；支持 .neon-dash 自定义模组与 ed25519 签名校验<br>✦ 日历 + 天气：月历与逐日预报拼卡；Open-Meteo 免密钥，可选和风天气（含花粉过敏指数）<br>✦ 相册轮换、6 款内置主题 + 任意强调色，Web 面板与显示器实时同步<br><br>⚙ 桌面「状态监视设置」图标（仅管理员可见，经飞牛应用门户校验登录态）；面板页只读可局域网查看，公开接口不暴露任何密钥；模组启用前有风险告知<br>📦 项目地址：<a href='https://github.com/neon9809/fnos-dashboard'>github.com/neon9809/fnos-dashboard</a><br>👤 作者主页：<a href='https://github.com/neon9809'>github.com/neon9809</a>
 platform=all
 source=thirdparty
 maintainer=neon9809
@@ -16,4 +16,4 @@ install_dep_apps=python312
 desktop_uidir=ui
 desktop_applaunchname=com.fnos.dashboard.settings
 ctl_stop=true
-changelog=0.4.1<br>✦ 修复每核 CPU 占用柱全为 0（total/idle 顺序接反），总占用、每核百分比与柱形恢复同步。<br>✦ 设置页新增原生物理分辨率：从系统 libdrm 实时读取可用模式并标出首选/当前，测试 15 秒未确认自动回滚，确认后才保存，重启后自动应用；驱动不支持或回滚连续失败时退回原 /dev/fb0 显示。<br>✦ 原生模式采用 DRM 直出，避免控制台文字叠在画面上；设置页预览读取最近渲染帧（直出时 /dev/fb0 自身尺寸不变属正常）。<br>✦ 补齐 DRM card 节点的 video 组权限规则，完善原生模式切换、回滚与持久化测试。<br>✦ 若从 0.3.2 直接升级，0.4.0 的移除内置浏览器与相册仅收 JPG（≤2 MB）说明同时生效。
+changelog=0.4.2<br>✦ 修复每核 CPU 占用柱全为 0（total/idle 顺序接反），总占用、每核百分比与柱形恢复同步。<br>✦ 设置页新增原生物理分辨率：从系统 libdrm 实时读取可用模式并标出首选/当前，测试 15 秒未确认自动回滚，确认后才保存，重启后自动应用；原生模式采用 DRM 直出避免控制台叠字，预览读取最近渲染帧（直出时 /dev/fb0 自身尺寸不变属正常），不支持或失败时自动回退原 /dev/fb0 显示。<br>✦ 明确显卡兼容说明：现阶段仅承诺 Intel 核显支持 libdrm 点对点分辨率直出；受限于当前 Linux 环境下 NVIDIA 驱动的 DRM/KMS 支持情况，NVIDIA 显卡设备暂沿用传统 /dev/fb0 基础控制台输出（默认常见 800×600，可能与控制台活动文字重叠），敬请理解，待后续驱动与系统环境支持完善后再跟进适配。<br>✦ 过滤无法保存的固件占位输出项（type-0-1），修复跨接口提示路径的异常报错，补齐 DRM card 节点的 video 组权限规则。<br>✦ 若从 0.3.2 直接升级，0.4.0 的移除内置浏览器与相册仅收 JPG（≤2 MB）说明同时生效。

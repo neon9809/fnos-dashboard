@@ -564,7 +564,7 @@ def probe_native(device=None):
             if not lib.is_kms(fd):
                 continue
             for conn in lib.list_connectors(fd):
-                if conn.connection != DRM_MODE_CONNECTED:
+                if conn.connection != DRM_MODE_CONNECTED or conn.connector_type == 0:
                     continue
                 try:
                     crtc_id = _find_crtc_id(lib, fd, conn)
