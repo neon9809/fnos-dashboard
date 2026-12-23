@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import mmap
+import shutil
 import stat
 import sys
 import tempfile
@@ -780,6 +781,47 @@ class TopologyTests(unittest.TestCase):
         lib._drmModeSetCrtc = fake_set_crtc
         lib.set_crtc(5, 49, 1234, 0, 0, [84, 85], PREFERRED)
         self.assertEqual(seen, {"ids": [84, 85], "count": 2, "flags": 5, "hs": 1352})
+
+    def test_probe_native_skips_unknown_type_zero_connector(self):
+        fake_lib = mock.Mock()
+        fake_lib.open_card.return_value = 9
+        fake_lib.is_kms.return_value = True
+        fake_lib.list_connectors.return_value = [
+            fb_kms.ConnectorInfo(37, 36, 0, 1, fb_kms.DRM_MODE_CONNECTED, [NATIVE_MODES[5]], [36]),
+            fb_kms.ConnectorInfo(84, 19, 1, 1, fb_kms.DRM_MODE_CONNECTED, [PREFERRED], [19]),
+        ]
+        fake_lib.get_encoder.return_value = (19, 49, 1)
+        fake_lib.get_crtc.return_value = fb_kms.CrtcSnapshot(49, 777, 0, 0, 1024, 768, 1, CURRENT_1024)
+        with mock.patch.object(fb_kms, "LibDrm", return_value=fake_lib), \
+                mock.patch.object(fb_kms, "_card_paths", return_value=["/dev/dri/card0"]):
+            outputs = fb_kms.probe_native()
+        self.assertEqual([(o.connector_id, o.connector_type) for o in outputs], [(84, 1)])
+
+    def test_closed_and_cross_connector_raise_kms_error(self):
+        tmp = tempfile.mkdtemp(prefix="fnos-cross-")
+        try:
+            out1 = fb_kms.OutputInfo("/dev/dri/card1", 84, 1, 1, 49, CURRENT_1024, [PREFERRED])
+            out2 = fb_kms.OutputInfo("/dev/dri/card1", 85, 11, 1, 50, CURRENT_1024, [NATIVE_MODES[2]])
+            c = fb_modes.DisplayController(
+                FakeFB(), tmp,
+                drm_factory=lambda dev, cid: FakeSession(dev, cid, [PREFERRED, NATIVE_MODES[2]]),
+                probe=lambda: [out1, out2],
+                test_seconds=0.5,
+            )
+            try:
+                tok1 = fb_kms.token_for_descriptor(fb_kms.make_descriptor(out1, PREFERRED))
+                tok2 = fb_kms.token_for_descriptor(fb_kms.make_descriptor(out2, NATIVE_MODES[2]))
+                self.assertTrue(c.test_token(tok1)["ok"])
+                self.assertTrue(c.commit_pending()["ok"])
+                r = c.test_token(tok2)
+                self.assertFalse(r["ok"])
+                self.assertIn("跟随系统", r["error"])
+            finally:
+                c.close()
+            with self.assertRaises(fb_kms.KmsError):
+                c.list_payload()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

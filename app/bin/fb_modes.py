@@ -166,7 +166,7 @@ class DisplayController:
         outputs = self._probe()
         with self.lock:
             if self.closed:
-                raise KmsError("显示控制器已关闭")
+                raise fb_kms.KmsError("显示控制器已关闭")
             _by_token, items = self._options_from_probe(outputs)
             preferred = next((x["token"] for x in items
                               if x["preferred"] and x["supported"]), None)
@@ -188,7 +188,7 @@ class DisplayController:
         if self.drm is None:
             self.drm = self._drm_factory(out.device, out.connector_id)
         elif getattr(self.drm, "device", out.device) != out.device or self.drm.connector_id != out.connector_id:
-            raise KmsError("请先恢复“跟随系统”后再切换到另一个显示接口")
+            raise fb_kms.KmsError("请先恢复“跟随系统”后再切换到另一个显示接口")
         return self.drm
 
     def test_token(self, token, seconds=None):

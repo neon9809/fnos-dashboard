@@ -279,15 +279,18 @@ jobs:
           python3 tools/verify_native_fpk.py dist/*_arm64.fpk --platform arm --require-signed --qemu-aarch64 qemu-aarch64
 
       - name: 生成校验和
+        id: checksum
         run: |
           cd dist
           sha256sum *.fpk > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          safe_ref="$(printf '%s' "$GITHUB_REF_NAME" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//;s/-$//')"
+          echo "artifact_name=fnos-dashboard-${safe_ref:-build}" >> "$GITHUB_OUTPUT"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: fnos-dashboard-${{ github.ref_name }}
+          name: ${{ steps.checksum.outputs.artifact_name }}
           path: |
             dist/*.fpk
             dist/SHA256SUMS.txt
